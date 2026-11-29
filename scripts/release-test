@@ -237,6 +237,23 @@ check "the copy in ~/.local/bin is now the release's" line_is "$said" "file=/tmp
 check "nothing was put in /usr/local/bin" test "$(grep -c '^file=/usr/local/bin/' <<< "$said")" -eq 0
 check "it says it updated or repaired, and where" says "$said" "Updated (or repaired) to blackmere $VERSION"
 
+other='mkdir -p /tmp/pm/bin && printf "#!/bin/sh\necho other\n" > /tmp/pm/real && chmod 755 /tmp/pm/real'
+gate "4e. ~/.local/bin/blackmere is a link to another program: refused, the link and its program untouched"
+said=$(machine "$NODE" 1000 "$other"' && mkdir -p "$HOME/.local/bin" && ln -s /tmp/pm/real "$HOME/.local/bin/blackmere" && { '"$curl_line"'; code=$?; echo "target=$(tail -n 1 /tmp/pm/real)"; if [ -L "$HOME/.local/bin/blackmere" ]; then echo "still a link"; fi; exit $code; }')
+echo "$said"
+check "it ends with other than 0" not_line "$said" "exit=0"
+check "it says it puts nothing over a link" says "$said" "is a link or not a plain file, and nothing is put over it"
+check "it says nothing was installed" says "$said" "Nothing was installed."
+check "the link is still a link" line_is "$said" "    | still a link"
+check "the program it points to is unchanged" line_is "$said" "    | target=echo other"
+
+gate "4f. a blackmere first on PATH is a link to another program: left as it is and named; a plain install in ~/.local/bin"
+said=$(machine "$NODE" 1000 "$other"' && ln -s /tmp/pm/real /tmp/pm/bin/blackmere && PATH="/tmp/pm/bin:$PATH" && export PATH && '"$curl_line"' && echo "target=$(tail -n 1 /tmp/pm/real)" && if [ -L /tmp/pm/bin/blackmere ]; then echo "still a link"; fi')
+installs "$said"
+check "the link is still a link" line_is "$said" "    | still a link"
+check "the program it points to is unchanged" line_is "$said" "    | target=echo other"
+check "it names the one it left, on a line of its own" line_is "$said" "    |   /tmp/pm/bin/blackmere"
+
 flip() {
   local byte
   byte=$(od -An -tu1 -j "$2" -N1 "$1" | tr -d ' ')
@@ -248,6 +265,16 @@ serve
 flip "$www/$program" 4096
 check "the program on the server is not the one released" sh -c '! cmp -s "$1" "$2"' sh "$www/$program" "$rel/$program"
 refused "$(machine "$NODE" 1000 "$curl_line")" "$program does not match its line in SHA256SUMS"
+
+gate "5a. the same, over a blackmere already installed: refused, and the one installed is untouched (no. 312)"
+older_sum=$(printf 'an older program' | sha256sum | cut -d' ' -f1)
+said=$(machine "$NODE" 1000 'mkdir -p "$HOME/.local/bin" && printf "an older program" > "$HOME/.local/bin/blackmere" && chmod 755 "$HOME/.local/bin/blackmere" && '"$curl_line")
+echo "$said"
+check "it ends with other than 0" not_line "$said" "exit=0"
+check "it says: $program does not match its line in SHA256SUMS" says "$said" "$program does not match its line in SHA256SUMS"
+check "it says nothing was installed" says "$said" "Nothing was installed."
+check "the program installed before is there, byte for byte" line_is "$said" "sha256=$older_sum"
+check "it is the one file in the install folder (no copy left beside it)" test "$(grep -c '^installed=' <<< "$said")" -eq 1
 
 gate "6. the program changed, and SHA256SUMS changed to match it"
 serve

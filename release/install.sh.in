@@ -35,13 +35,18 @@ blackmere_install() {
 	if [ -z "${BLACKMERE_INSTALL_DIR:-}" ]; then
 		found=$(command -v blackmere 2>/dev/null) || found=''
 		case $found in /*) ;; *) found='' ;; esac
-		if [ -z "$found" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/blackmere" ]; then
+		if [ -z "$found" ] && [ -n "${HOME:-}" ] && { [ -e "$HOME/.local/bin/blackmere" ] || [ -L "$HOME/.local/bin/blackmere" ]; }; then
 			found=$HOME/.local/bin/blackmere
 		fi
 	fi
+	left=''
+	if [ -n "$found" ] && { [ -L "$found" ] || [ ! -f "$found" ] || [ ! -w "${found%/*}" ]; }; then
+		left=$found
+		found=''
+	fi
 	if [ -n "${BLACKMERE_INSTALL_DIR:-}" ]; then
 		dir=$BLACKMERE_INSTALL_DIR
-	elif [ -n "$found" ] && [ -w "${found%/*}" ]; then
+	elif [ -n "$found" ]; then
 		dir=${found%/*}
 	elif [ "$(id -u 2>/dev/null)" = 0 ]; then
 		dir=/usr/local/bin
@@ -49,6 +54,9 @@ blackmere_install() {
 		dir=$HOME/.local/bin
 	else
 		refuse "there is no HOME to install into: set BLACKMERE_INSTALL_DIR to a folder of yours."
+	fi
+	if [ -L "$dir/blackmere" ] || { [ -e "$dir/blackmere" ] && [ ! -f "$dir/blackmere" ]; }; then
+		refuse "$dir/blackmere is a link or not a plain file, and nothing is put over it. Remove it, or set BLACKMERE_INSTALL_DIR to another folder."
 	fi
 
 	command -v openssl >/dev/null 2>&1 ||
@@ -128,6 +136,9 @@ KEY
 		printf 'Already installed, checked and put back whole: %s in %s\n' "$line" "$dir"
 	else
 		printf 'Updated (or repaired) to %s in %s\n' "$line" "$dir"
+	fi
+	if [ -n "$left" ]; then
+		printf '\nAnother blackmere was left as it is, because it is a link, not a plain file, or in a folder that cannot be written to:\n\n  %s\n\nPlain blackmere runs whichever of the two comes first on your PATH.\n' "$left"
 	fi
 	case ":${PATH:-}:" in
 	*":$dir:"*)

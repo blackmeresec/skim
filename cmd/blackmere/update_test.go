@@ -142,19 +142,6 @@ func TestAutoUpdateMakesNoRequestWhereItMustNotUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		"a program in a folder the user cannot write to": {version: "0.1.0", before: func(t *testing.T, env *autoEnv, exe string) {
-			if os.Geteuid() == 0 {
-				t.Skip("as root every folder can be written to")
-			}
-			if err := os.Chmod(filepath.Dir(exe), 0o555); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := os.Chmod(filepath.Dir(exe), 0o755); err != nil {
-					t.Error(err)
-				}
-			})
-		}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -175,6 +162,48 @@ func TestAutoUpdateMakesNoRequestWhereItMustNotUpdate(t *testing.T) {
 				t.Errorf("it said %q", stderr.String())
 			}
 		})
+	}
+}
+
+func readOnly(t *testing.T, exe string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("as root every folder can be written to")
+	}
+	if err := os.Chmod(filepath.Dir(exe), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(filepath.Dir(exe), 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func TestAutoUpdateWhereItCannotReplaceSaysHow(t *testing.T) {
+	r := serveReleases(t, "0.2.0", []byte("the program of 0.2.0"))
+	env, exe := r.env(t, "0.1.0", nil)
+	readOnly(t, exe)
+	var stderr strings.Builder
+	autoUpdate(skimOptions{}, &stderr, env)
+	autoUpdate(skimOptions{}, &stderr, env)
+	want := "blackmere: blackmere 0.2.0 is out, and this user cannot replace " + exe + ": run \"sudo blackmere update\", or the installer again as the user who installed it.\n"
+	if stderr.String() != want {
+		t.Errorf("it said %q, want %q", stderr.String(), want)
+	}
+	if n := r.requests.Load(); n != 1 {
+		t.Errorf("%d requests, want 1 (latest.txt, once)", n)
+	}
+	if got := read(t, exe); got != "the program that runs today" {
+		t.Errorf("the program is now %q", got)
+	}
+
+	current, exe := r.env(t, "0.2.0", nil)
+	readOnly(t, exe)
+	stderr.Reset()
+	autoUpdate(skimOptions{}, &stderr, current)
+	if stderr.Len() != 0 {
+		t.Errorf("an up-to-date program said %q", stderr.String())
 	}
 }
 
@@ -302,6 +331,25 @@ func TestUpdateCommand(t *testing.T) {
 	stderr.Reset()
 	if code := run([]string{"update", "--now"}, &stdout, &stderr); code != updateAsked || !strings.Contains(stderr.String(), `no option "--now"`) {
 		t.Errorf("an option it does not have: %d, %q", code, stderr.String())
+	}
+
+	exe := filepath.Join(t.TempDir(), "blackmere")
+	if err := os.WriteFile(exe, []byte("the program that runs today"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readOnly(t, exe)
+	savedProgram := program
+	program = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { program = savedProgram })
+	version = "0.1.0"
+	stdout.Reset()
+	stderr.Reset()
+	want := "blackmere update: blackmere 0.2.0 is out, and this user cannot replace " + exe + ": run \"sudo blackmere update\", or the installer again as the user who installed it.\n"
+	if code := run([]string{"update"}, &stdout, &stderr); code != updateFailed || stderr.String() != want {
+		t.Errorf("a program this user cannot replace: %d, %q", code, stderr.String())
+	}
+	if got := read(t, exe); got != "the program that runs today" {
+		t.Errorf("the program is now %q", got)
 	}
 }
 

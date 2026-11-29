@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+PUBLISHED=${1:?usage: scripts/upgrade-test PUBLISHED NEW INDEX}
+NEW=${2:?usage: scripts/upgrade-test PUBLISHED NEW INDEX}
+INDEX=${3:?usage: scripts/upgrade-test PUBLISHED NEW INDEX}
+for path in "$PUBLISHED/releases" "$NEW"; do
+  [ -d "$path" ] || { echo "upgrade-test: $path is not a folder" >&2; exit 1; }
+done
+[ -f "$INDEX" ] || { echo "upgrade-test: $INDEX is not a file" >&2; exit 1; }
+
+image() {
+  docker image inspect --format '{{index .RepoDigests 0}}' "$1" 2> /dev/null ||
+    { echo "upgrade-test: the image $1 is not on this host, and nothing is pulled" >&2; exit 1; }
+}
+NODE=$(image node:22)
+CADDY=$(image caddy:2.10-alpine)
+
+case $(uname -m) in
+  x86_64) program=blackmere-linux-amd64 ;;
+  aarch64) program=blackmere-linux-arm64 ;;
+  *) echo "upgrade-test: this host's chip ($(uname -m)) has no program in a release" >&2; exit 1 ;;
+esac
+
+new=$(sed -n "s/^[[:space:]]*version='\(.*\)'\$/\1/p" "$NEW/install.sh" | head -n 1)
+[ -n "$new" ] || { echo "upgrade-test: $NEW/install.sh names no version" >&2; exit 1; }
+[ "$(basename "$NEW")" = "$new" ] || { echo "upgrade-test: $NEW holds $new, and is not named for it" >&2; exit 1; }
+want=$(awk -v f="$program" '$2 == f { print $1 }' "$NEW/SHA256SUMS")
+[ ${#want} -eq 64 ] || { echo "upgrade-test: $NEW/SHA256SUMS has no line for $program" >&2; exit 1; }
+
+scratch=$(mktemp -d /var/tmp/skim-upgrade-test.XXXXXX)
+chmod 755 "$scratch"
+net=skim-upgrade-test-${scratch##*.}
+server=skim-upgrade-server-${scratch##*.}
+cleanup() {
+  if docker container inspect "$server" > /dev/null 2>&1; then
+    docker rm -f "$server" > /dev/null || echo "upgrade-test: the server $server could not be removed" >&2
+  fi
+  if docker network inspect "$net" > /dev/null 2>&1; then
+    docker network rm "$net" > /dev/null || echo "upgrade-test: the network $net could not be removed" >&2
+  fi
+  rm -rf "$scratch" || echo "upgrade-test: $scratch could not be removed" >&2
+}
+trap cleanup EXIT
+
+site=$scratch/site
+mkdir -p "$site/releases" "$scratch/index" "$scratch/caddy"
+earlier=()
+for folder in "$PUBLISHED/releases"/*/; do
+  [ -d "$folder" ] || continue
+  version=$(basename "$folder")
+  [ "$version" = "$new" ] && continue
+  if [ "$(printf '%s\n%s\n' "$version" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+    echo "upgrade-test: $version is published and is newer than $new" >&2
+    exit 1
+  fi
+  cp -R "$folder" "$site/releases/$version"
+  earlier+=("$version")
+done
+cp -R "$NEW" "$site/releases/$new"
+cp "$NEW/install.sh" "$site/install.sh"
+printf '%s\n' "$new" > "$site/releases/latest.txt"
+cp "$INDEX" "$scratch/index/copy"
+chmod -R a+rX "$site" "$scratch/index"
+chown 65534:65534 "$scratch/caddy"
+cat > "$scratch/Caddyfile" << 'CADDY'
+{
+	admin off
+	local_certs
+	skip_install_trust
+	http_port 8080
+	https_port 443
+	auto_https disable_redirects
+}
+skim.blackmere.dev {
+	root * /srv/site
+	file_server
+}
+api.blackmere.dev {
+	handle /index/v1/copy {
+		root * /srv/index
+		rewrite * /copy
+		header Content-Type "application/octet-stream"
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
+CADDY
+chmod 644 "$scratch/Caddyfile"
+
+echo "upgrade-test: $new, and before it: ${earlier[*]:-none}"
+
+docker network create --internal "$net" > /dev/null
+docker run -d --rm --name "$server" --network "$net" \
+  --network-alias skim.blackmere.dev --network-alias api.blackmere.dev \
+  --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true --user 65534:65534 \
+  --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+  --tmpfs /tmp -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_DATA_HOME=/data \
+  -v "$scratch/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$site:/srv/site:ro" -v "$scratch/index:/srv/index:ro" \
+  -v "$scratch/caddy:/data" \
+  "$CADDY" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null
+ca_kept=$scratch/caddy/caddy/pki/authorities/local/root.crt
+ready() {
+  [ -f "$ca_kept" ] &&
+    [ "$(docker logs "$server" 2>&1 | grep -c 'certificate obtained successfully')" -ge 2 ]
+}
+for _ in $(seq 100); do
+  if ready; then break; fi
+  sleep 0.2
+done
+ready || { echo "upgrade-test: the server did not start" >&2; docker logs "$server" >&2; exit 1; }
+ca=$scratch/ca.crt
+install -m 644 "$ca_kept" "$ca"
+
+failed=0
+gate() { printf '\n== %s\n' "$1"; }
+check() {
+  local what=$1
+  shift
+  if "$@"; then echo "  held: $what"; else echo "  DID NOT HOLD: $what"; failed=1; fi
+}
+says() { grep -qF -- "$2" <<< "$1"; }
+line_is() { grep -qxF -- "$2" <<< "$1"; }
+not_line() { ! grep -qxF -- "$2" <<< "$1"; }
+count() { grep -c -- "$2" <<< "$1" || true; }
+
+client() {
+  local folders='"$HOME/.local/bin"' extra=()
+  if [ "$1" = 0 ]; then
+    folders='/usr/local/bin "$HOME/.local/bin"'
+    extra=(--tmpfs "/usr/local/bin:exec,mode=755")
+  fi
+  docker run --rm --network "$net" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user "$1:$1" --tmpfs "/tmp:exec,mode=1777" "${extra[@]}" -e HOME=/tmp/home \
+    -e SSL_CERT_FILE=/ca.crt -e CURL_CA_BUNDLE=/ca.crt -v "$ca:/ca.crt:ro" --entrypoint sh "$NODE" -c '
+      mkdir -p "$HOME"
+      ( '"$2"' ) > /tmp/said 2>&1
+      code=$?
+      sed "s/^/    | /" /tmp/said
+      echo "exit=$code"
+      for d in '"$folders"'; do
+        for f in "$d"/* "$d"/.*; do
+          case $f in */. | */..) continue ;; esac
+          if [ -e "$f" ] || [ -L "$f" ]; then echo "file=$f sha256=$(sha256sum "$f" | cut -d" " -f1)"; fi
+        done
+      done
+    '
+}
+
+line="curl -fsSL https://skim.blackmere.dev/install.sh | sh"
+project='mkdir -p /tmp/project && cd /tmp/project && printf "%s" "{\"name\":\"x\",\"lockfileVersion\":3,\"requires\":true,\"packages\":{\"\":{\"name\":\"x\",\"dependencies\":{\"node-ipc\":\"10.1.1\"}},\"node_modules/node-ipc\":{\"version\":\"10.1.1\",\"resolved\":\"https://registry.npmjs.org/node-ipc/-/node-ipc-10.1.1.tgz\"}}}" > package-lock.json'
+mine='$HOME/.local/bin/blackmere'
+
+ends_on() {
+  local said=$1 file=$2
+  echo "$said"
+  check "it ends with 0" line_is "$said" "exit=0"
+  check "$file is $new's program, byte for byte" line_is "$said" "file=$file sha256=$want"
+  check "it is the one file in the install folders" test "$(count "$said" '^file=')" -eq 1
+  check "it says it is blackmere $new" says "$said" "now: blackmere $new ("
+}
+
+for old in "${earlier[@]}"; do
+  installed="curl -fsSL https://skim.blackmere.dev/releases/$old/install.sh | sh"
+
+  gate "$old a. installed by its own installer; the install line run again"
+  said=$(client 1000 "$installed && $line && echo \"now: \$($mine version)\"")
+  ends_on "$said" /tmp/home/.local/bin/blackmere
+  check "it says it updated" says "$said" "Updated (or repaired) to blackmere $new"
+
+  gate "$old b. installed by its own installer; blackmere update"
+  said=$(client 1000 "$installed && $mine update && echo \"now: \$($mine version)\"")
+  ends_on "$said" /tmp/home/.local/bin/blackmere
+  check "it says it updated from $old" says "$said" "Updated blackmere from $old to $new."
+
+  gate "$old c. installed by its own installer; an ordinary blackmere skim run, then another"
+  said=$(client 1000 "$installed && $project && { $mine skim; echo \"first run: \$?\"; } && { $mine skim; echo \"second run: \$?\"; } && echo \"now: \$($mine version)\"")
+  ends_on "$said" /tmp/home/.local/bin/blackmere
+  check "the first run gives its result as before (node-ipc 10.1.1, exit 1)" line_is "$said" "    | first run: 1"
+  check "the first run then updates by itself" says "$said" "blackmere: updated from $old to $new; the next run uses it."
+  check "the second run, by $new, gives the same result" line_is "$said" "    | second run: 1"
+  check "both runs found node-ipc 10.1.1" test "$(count "$said" 'node-ipc@10.1.1')" -eq 2
+
+  gate "$old d. installed by its own installer as root; the install line run again as root"
+  said=$(client 0 "$installed && $line && for f in /usr/local/bin/blackmere $mine; do if [ -f \"\$f\" ]; then echo \"now: \$(\"\$f\" version)\"; fi; done")
+  first=$(client 0 "$installed" | sed -n 's/^file=\([^ ]*\) .*/\1/p')
+  echo "  $old's installer, as root, put it in: $first"
+  ends_on "$said" "$first"
+done
+
+gate "$new: its installer run twice; blackmere update"
+said=$(client 1000 "$line && $line && $mine update && echo \"now: \$($mine version)\"")
+ends_on "$said" /tmp/home/.local/bin/blackmere
+check "the second run says it was there already" says "$said" "Already installed, checked and put back whole: blackmere $new"
+check "blackmere update says it is up to date" says "$said" "blackmere is up to date ($new)."
+
+if [ "$failed" -ne 0 ]; then
+  printf '\nsome case did not hold\n'
+  exit 1
+fi
+printf '\nevery case held\n'

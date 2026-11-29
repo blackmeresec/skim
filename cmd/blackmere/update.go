@@ -34,7 +34,8 @@ as the installer checks them, and replaces this program with it in one step.
 
 blackmere also does this by itself, at most once a day, after "blackmere skim" has given its
 result: never in CI, never with --index, --hook or --json, and never when BLACKMERE_NO_UPDATE
-is set.
+is set. Where this user cannot replace the program (it was installed by root, say), it says
+how to update it instead.
 `
 
 const (
@@ -77,6 +78,12 @@ func thisProgram() (string, error) {
 	return real, nil
 }
 
+var program = thisProgram
+
+func cannotReplace(latest, exe string) string {
+	return fmt.Sprintf("blackmere %s is out, and this user cannot replace %s: run \"sudo blackmere update\", or the installer again as the user who installed it.\n", latest, exe)
+}
+
 func runUpdate(args []string, out, errOut *output) int {
 	check := false
 	for _, arg := range args {
@@ -115,7 +122,11 @@ func runUpdate(args []string, out, errOut *output) int {
 		out.printf("blackmere %s is out; this is %s. \"blackmere update\" updates it.\n", latest, version)
 		return updateDone
 	}
-	exe, err := thisProgram()
+	exe, err := program()
+	if err == nil && !writable(filepath.Dir(exe)) {
+		errOut.printf("blackmere update: %s", cannotReplace(latest, exe))
+		return updateFailed
+	}
 	if err == nil {
 		err = source.Apply(ctx, version, latest, runtime.GOOS, runtime.GOARCH, exe)
 	}
@@ -158,10 +169,12 @@ func autoUpdate(opts skimOptions, stderr io.Writer, env autoEnv) {
 		return
 	}
 	exe, err := env.exe()
-	if err != nil || !writable(filepath.Dir(exe)) {
+	if err != nil {
 		return
 	}
-	if env.goos == "windows" {
+
+	canReplace := writable(filepath.Dir(exe))
+	if canReplace && env.goos == "windows" {
 		if err := os.Remove(update.OldFile(exe)); err != nil && !os.IsNotExist(err) {
 			say(stderr, fmt.Sprintf("blackmere: the program an update replaced could not be removed: %v\n", err))
 		}
@@ -183,6 +196,10 @@ func autoUpdate(opts skimOptions, stderr io.Writer, env autoEnv) {
 		return
 	}
 	if !update.Newer(env.version, latest) {
+		return
+	}
+	if !canReplace {
+		say(stderr, "blackmere: "+cannotReplace(latest, exe))
 		return
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), updateTimeout)
