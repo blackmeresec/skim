@@ -1,121 +1,31 @@
 package indexcopy
 
 import (
-	"bufio"
-	"bytes"
-	"compress/gzip"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
-	"time"
 )
 
 func Open(data []byte, trusted []ed25519.PublicKey) (*Copy, error) {
-	if len(data) > MaxFile {
-		return nil, fmt.Errorf("the copy of the Index is %d bytes, over the %d this program takes", len(data), MaxFile)
-	}
-	if len(data) < headerLen || string(data[:len(magic)]) != magic {
-		return nil, ErrSignature
-	}
-	id := data[len(magic) : len(magic)+keyIDLen]
-	signature := data[len(magic)+keyIDLen : headerLen]
-	payload := data[headerLen:]
-
-	held := false
-	for _, key := range trusted {
-		if len(key) != ed25519.PublicKeySize {
-			continue
-		}
-		if want := KeyID(key); !bytes.Equal(id, want[:]) {
-			continue
-		}
-		if ed25519.Verify(key, signed(payload), signature) {
-			held = true
-			break
-		}
-	}
-	if !held {
-		return nil, ErrSignature
-	}
-
-	zr, err := gzip.NewReader(bytes.NewReader(payload))
+	body, err := openSigned(data, trusted, theCopy)
 	if err != nil {
-		return nil, fmt.Errorf("the copy of the Index is signed but cannot be read: %w", err)
-	}
-
-	zr.Multistream(false)
-	body, err := io.ReadAll(io.LimitReader(zr, MaxBody+1))
-	if err != nil {
-		return nil, fmt.Errorf("the copy of the Index is signed but cannot be read: %w", err)
-	}
-	if len(body) > MaxBody {
-		return nil, fmt.Errorf("the copy of the Index is larger than the %d bytes this program takes", MaxBody)
+		return nil, err
 	}
 	return parse(body)
 }
 
 func parse(body []byte) (*Copy, error) {
-	lines := bufio.NewScanner(bytes.NewReader(body))
-	lines.Buffer(make([]byte, 0, 64<<10), maxLine)
-
-	if !lines.Scan() {
-		return nil, errors.New("the copy of the Index is empty")
+	s := lines(body)
+	head, declared, err := readHead(s, body, theCopy)
+	if err != nil {
+		return nil, err
 	}
-	title, form, _ := strings.Cut(lines.Text(), "\t")
-	if title != bodyTitle {
-		return nil, errors.New("the copy of the Index does not begin as one")
-	}
-	if form != bodyForm {
-		return nil, fmt.Errorf("the copy of the Index is written in form %q, which this version of the program cannot read: a newer one can", form)
-	}
-
-	var (
-		c        = &Copy{}
-		declared = -1
-		haveMade bool
-	)
-	for lines.Scan() {
-		line := lines.Text()
-		if line == "" {
-			break
-		}
-		name, value, _ := strings.Cut(line, "\t")
-		switch name {
-		case "made":
-
-			made, err := time.Parse(time.RFC3339, value)
-			if err != nil || made.IsZero() || made.UTC().Format(time.RFC3339) != value {
-				return nil, fmt.Errorf("the copy of the Index has a time that is not one: %q", value)
-			}
-			c.Made, haveMade = made.UTC(), true
-		case "seq":
-			seq, err := strconv.ParseUint(value, 10, 64)
-			if err != nil || seq == 0 {
-				return nil, fmt.Errorf("the copy of the Index has a sequence number that is not one: %q", value)
-			}
-			c.Seq = seq
-		case "entries":
-			n, err := strconv.Atoi(value)
-			if err != nil || n < 0 {
-				return nil, fmt.Errorf("the copy of the Index has a count that is not one: %q", value)
-			}
-			declared = n
-		}
-	}
-	if !haveMade || c.Seq == 0 || declared < 0 {
-		return nil, errors.New("the copy of the Index does not say when it was made, its sequence number or how many entries it has")
-	}
-
-	if most := len(body) / minEntryLine; declared > most {
-		return nil, fmt.Errorf("the copy of the Index says it has %d entries and is too small to hold them", declared)
-	}
-	c.entries = make(map[string]*Entry, declared)
+	c := &Copy{Head: head, entries: make(map[string]*Entry, declared)}
 	var last *Entry
-	for lines.Scan() {
-		e, err := entryOf(lines.Text())
+	for s.Scan() {
+		e, err := entryOf(s.Text())
 		if err != nil {
 			return nil, fmt.Errorf("the copy of the Index, entry %d: %w", len(c.entries)+1, err)
 		}
@@ -125,7 +35,7 @@ func parse(body []byte) (*Copy, error) {
 		c.entries[key(e.Ecosystem, e.Name)] = e
 		last = e
 	}
-	if err := lines.Err(); err != nil {
+	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("the copy of the Index has a line that cannot be read: %w", err)
 	}
 	if len(c.entries) != declared {

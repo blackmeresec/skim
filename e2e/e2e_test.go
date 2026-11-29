@@ -109,7 +109,7 @@ func skim(t *testing.T, dir, home string, env []string, args ...string) run {
 	defer cancel()
 	command := exec.CommandContext(ctx, program, append([]string{"skim"}, args...)...)
 	command.Dir = dir
-	command.Env = append([]string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache"), "BLACKMERE_INDEX_URL=http://127.0.0.1:1/nobody"}, env...)
+	command.Env = append([]string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache"), "BLACKMERE_INDEX_URL=http://127.0.0.1:1/nobody", "BLACKMERE_SUSPICIOUS_URL=http://127.0.0.1:1/nobody"}, env...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
@@ -288,7 +288,8 @@ func TestTheCopyIsFetchedCheckedAndKept(t *testing.T) {
 	dir := project(t, map[string]string{"pnpm-lock.yaml": "lockfile/pnpmlock/testdata/v9-node-ipc.yaml"})
 	home := t.TempDir()
 	srv := newServer(t, theCopy(t, 20, testKey))
-	url := []string{"BLACKMERE_INDEX_URL=" + srv.URL + "/index/v1/copy"}
+	lists := newServer(t, theList(t, 5, testKey))
+	url := []string{"BLACKMERE_INDEX_URL=" + srv.URL + "/index/v1/copy", "BLACKMERE_SUSPICIOUS_URL=" + lists.URL + "/index/v1/suspicious"}
 
 	got := skim(t, dir, home, nil)
 	if got.code != 2 || !strings.Contains(got.stdout, "There is no copy of the Index to check against") || !strings.HasSuffix(got.stdout, "\n0 compromised. 1 not checked. Exit code 2.\n") {

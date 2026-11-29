@@ -151,7 +151,7 @@ func (e *Engine) Index() Index { return e.index }
 
 func (e *Engine) Lockfile(name string, data []byte) File {
 	base := name[strings.LastIndexAny(name, `/\`)+1:]
-	l, packages := skim.CheckBytes(find.Printable(base), find.FormatOfNamed(base), data, e.copy)
+	l, packages := skim.CheckBytes(find.Printable(base), find.FormatOfNamed(base), data, check.Against{Copy: e.copy})
 	return File{
 		File:             l.Path,
 		Format:           l.Format,
@@ -246,7 +246,7 @@ func (e *Engine) answer(ecosystem, name, version string) Answer {
 	if version == "" {
 		return a
 	}
-	result := check.Run([]lockfile.Package{{Ecosystem: ecosystem, Name: name, Version: version, From: lockfile.Public}}, e.copy)
+	result := check.Run([]lockfile.Package{{Ecosystem: ecosystem, Name: name, Version: version, From: lockfile.Public}}, check.Against{Copy: e.copy})
 	switch {
 	case len(result.Findings) > 0:
 		f := result.Findings[0]

@@ -555,7 +555,7 @@ func TestRunWithFindingsSetAside(t *testing.T) {
 func TestCheckBytesIsTheStepRunMakes(t *testing.T) {
 	c := testCopy(t)
 	data := []byte(strings.ReplaceAll(packageLock, "VERSION", "10.1.1"))
-	l, packages := CheckBytes("package-lock.json", find.NPMLock, data, c)
+	l, packages := CheckBytes("package-lock.json", find.NPMLock, data, check.Against{Copy: c, Today: today})
 
 	r := Run(Options{Paths: []string{filepath.Join(project(t, map[string]string{"package-lock.json": string(data)}), "package-lock.json")}, Copy: c, Today: today})
 	if len(r.Lockfiles) != 1 {
@@ -577,7 +577,7 @@ func TestCheckBytesIsTheStepRunMakes(t *testing.T) {
 }
 
 func TestCheckBytesReadsNothingItShouldNot(t *testing.T) {
-	c := testCopy(t)
+	c := check.Against{Copy: testCopy(t)}
 	finding := []byte("mistralai==2.4.6\n")
 
 	l, packages := CheckBytes("notes.md", "", finding, c)

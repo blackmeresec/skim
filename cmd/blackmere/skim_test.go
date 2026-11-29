@@ -72,6 +72,7 @@ func in(t *testing.T, files map[string]string) (indexFile string) {
 
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("BLACKMERE_INDEX_URL", "")
+	t.Setenv("BLACKMERE_SUSPICIOUS_URL", "http://127.0.0.1:1/suspicious")
 	indexFile = filepath.Join(t.TempDir(), "index-copy")
 	if err := os.WriteFile(indexFile, copyMade(t, time.Now().Add(-time.Hour), key), 0o600); err != nil {
 		t.Fatal(err)
@@ -186,6 +187,14 @@ func TestSkimFetchesTheCopyAndKeepsIt(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	list := listMade(t, time.Now().Add(-time.Minute), trustTestKey(t))
+	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := w.Write(list); err != nil {
+			t.Errorf("the test server could not answer: %v", err)
+		}
+	}))
+	defer lists.Close()
+	t.Setenv("BLACKMERE_SUSPICIOUS_URL", lists.URL+"/index/v1/suspicious")
 
 	t.Setenv("BLACKMERE_INDEX_URL", "http://127.0.0.1:1/copy")
 	if code, stdout, _ := skimWith(); code != exitNotChecked || !strings.Contains(stdout, "There is no copy of the Index to check against") {

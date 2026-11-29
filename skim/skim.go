@@ -39,6 +39,11 @@ type Options struct {
 
 	Copy *indexcopy.Copy
 
+	List        *indexcopy.SuspiciousList
+	ListProblem string
+
+	FailOn check.Level
+
 	Aside *setaside.List
 
 	Today time.Time
@@ -46,6 +51,10 @@ type Options struct {
 	Deep bool
 
 	Machine machine.Env
+}
+
+func (o Options) against() check.Against {
+	return check.Against{Copy: o.Copy, List: o.List, Today: o.Today}
 }
 
 type SetAside struct {
@@ -64,6 +73,8 @@ type Lockfile struct {
 	NotRegistry int
 
 	Findings []check.Finding
+
+	ForReview []check.Finding
 
 	Expired map[string]setaside.Entry
 
@@ -89,12 +100,25 @@ type Report struct {
 	NotChecked []string
 
 	Unused []setaside.Entry
+
+	FailOn check.Level
+
+	List        *indexcopy.SuspiciousList
+	ListProblem string
 }
 
 func (r Report) Compromised() int {
 	n := 0
 	for _, l := range r.Lockfiles {
 		n += len(l.Findings)
+	}
+	return n
+}
+
+func (r Report) ForReview() int {
+	n := 0
+	for _, l := range r.Lockfiles {
+		n += len(l.ForReview)
 	}
 	return n
 }
@@ -126,6 +150,8 @@ func (r Report) ExitCode() int {
 	switch {
 	case r.Compromised() > 0:
 		return ExitFinding
+	case r.FailOn == check.Suspicious && r.ForReview() > 0:
+		return ExitFinding
 	case r.Unchecked() > 0:
 		return ExitNotChecked
 	}
@@ -133,7 +159,10 @@ func (r Report) ExitCode() int {
 }
 
 func Run(opts Options) Report {
-	var report Report
+	report := Report{FailOn: opts.FailOn, List: opts.List, ListProblem: opts.ListProblem}
+	if opts.List == nil && opts.FailOn == check.Suspicious {
+		report.NotChecked = append(report.NotChecked, "releases under review were not looked for, and --fail-on suspicious asks for them: "+opts.ListProblem)
+	}
 	paths := opts.Paths
 	if len(paths) == 0 {
 		paths = []string{"."}
@@ -188,10 +217,11 @@ func Run(opts Options) Report {
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Shown < files[j].Shown })
 
+	against := opts.against()
 	var rows []Lockfile
 	pinned := map[string]*pins{}
 	for _, f := range files {
-		l, packages := readAndCheck(f, opts.Copy)
+		l, packages := readAndCheck(f, against)
 		rows = append(rows, l)
 		remember(pinned, f, packages)
 	}
@@ -201,26 +231,8 @@ func Run(opts Options) Report {
 
 	used := map[int]bool{}
 	for _, l := range rows {
-		standing := l.Findings[:0]
-		for _, finding := range l.Findings {
-			p := finding.Package
-			entry, ok := opts.Aside.For(p.Ecosystem, p.Name, p.Version)
-			switch {
-			case !ok:
-				standing = append(standing, finding)
-			case entry.Passed(opts.Today):
-				used[entry.Line] = true
-				if l.Expired == nil {
-					l.Expired = map[string]setaside.Entry{}
-				}
-				l.Expired[setaside.Shown(p.Ecosystem, p.Name, p.Version)] = entry
-				standing = append(standing, finding)
-			default:
-				used[entry.Line] = true
-				l.Aside = append(l.Aside, SetAside{Finding: finding, Entry: entry})
-			}
-		}
-		l.Findings = standing
+		l.Findings = standAside(&l, l.Findings, opts, used)
+		l.ForReview = standAside(&l, l.ForReview, opts, used)
 		report.Lockfiles = append(report.Lockfiles, l)
 	}
 	if opts.Aside != nil {
@@ -233,15 +245,38 @@ func Run(opts Options) Report {
 	return report
 }
 
-func readAndCheck(f find.File, c *indexcopy.Copy) (Lockfile, []lockfile.Package) {
+func standAside(l *Lockfile, findings []check.Finding, opts Options, used map[int]bool) []check.Finding {
+	standing := findings[:0]
+	for _, finding := range findings {
+		p := finding.Package
+		entry, ok := opts.Aside.For(p.Ecosystem, p.Name, p.Version)
+		switch {
+		case !ok:
+			standing = append(standing, finding)
+		case entry.Passed(opts.Today):
+			used[entry.Line] = true
+			if l.Expired == nil {
+				l.Expired = map[string]setaside.Entry{}
+			}
+			l.Expired[setaside.Shown(p.Ecosystem, p.Name, p.Version)] = entry
+			standing = append(standing, finding)
+		default:
+			used[entry.Line] = true
+			l.Aside = append(l.Aside, SetAside{Finding: finding, Entry: entry})
+		}
+	}
+	return standing
+}
+
+func readAndCheck(f find.File, a check.Against) (Lockfile, []lockfile.Package) {
 	data, err := find.Read(f)
 	if err != nil {
 		return Lockfile{Path: f.Shown, Problem: notRead(err)}, nil
 	}
-	return CheckBytes(f.Shown, f.Format, data, c)
+	return CheckBytes(f.Shown, f.Format, data, a)
 }
 
-func CheckBytes(shown, format string, data []byte, c *indexcopy.Copy) (Lockfile, []lockfile.Package) {
+func CheckBytes(shown, format string, data []byte, a check.Against) (Lockfile, []lockfile.Package) {
 	l := Lockfile{Path: shown}
 	read, ok := readers[format]
 	switch {
@@ -265,8 +300,8 @@ func CheckBytes(shown, format string, data []byte, c *indexcopy.Copy) (Lockfile,
 		l.Problem = "nothing in it could be checked: " + gap(l)
 		return l, nil
 	}
-	checked := check.Run(result.Packages, c)
-	l.Findings, l.Undecided = checked.Findings, checked.Undecided
+	checked := check.Run(result.Packages, a)
+	l.Findings, l.ForReview, l.Undecided = checked.Findings, checked.Suspicious, checked.Undecided
 	l.Checked -= len(l.Undecided)
 	return l, result.Packages
 }

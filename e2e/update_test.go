@@ -62,6 +62,7 @@ func releaseServer(t *testing.T, key *ecdsa.PrivateKey, programFile string) *htt
 	}
 	files := map[string][]byte{
 		"/index/v1/copy":                      theCopy(t, 30, testKey),
+		"/index/v1/suspicious":                theList(t, 6, testKey),
 		"/releases/latest.txt":                []byte("0.2.0\n"),
 		"/releases/0.2.0/" + release.SumsFile: sums,
 		"/releases/0.2.0/" + release.SigFile:  signature,
@@ -87,7 +88,8 @@ func in(t *testing.T, path, dir, home string, env []string, args ...string) run 
 	defer cancel()
 	command := exec.CommandContext(ctx, path, args...)
 	command.Dir = dir
-	command.Env = append([]string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache")}, env...)
+
+	command.Env = append([]string{"HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache"), "BLACKMERE_SUSPICIOUS_URL=http://127.0.0.1:1/nobody"}, env...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
@@ -144,7 +146,7 @@ func TestTheProgramUpdatesItselfAfterARun(t *testing.T) {
 	newer := build(t, t.TempDir(), "0.2.0", &key.PublicKey)
 	server := releaseServer(t, key, newer)
 	dir := project(t, map[string]string{"package-lock.json": "lockfile/npmlock/testdata/v3-node-ipc.json"})
-	env := []string{"BLACKMERE_RELEASE_URL=" + server.URL + "/releases", "BLACKMERE_INDEX_URL=" + server.URL + "/index/v1/copy"}
+	env := []string{"BLACKMERE_RELEASE_URL=" + server.URL + "/releases", "BLACKMERE_INDEX_URL=" + server.URL + "/index/v1/copy", "BLACKMERE_SUSPICIOUS_URL=" + server.URL + "/index/v1/suspicious"}
 
 	untouched := build(t, t.TempDir(), "0.1.0", &key.PublicKey)
 	off := in(t, untouched, dir, t.TempDir(), append(env, "BLACKMERE_NO_UPDATE=1"), "skim")

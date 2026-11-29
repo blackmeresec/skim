@@ -63,9 +63,10 @@ Before a release is published, every earlier release, installed by its own insta
 
 Nothing from your project is ever sent to us. Skim reads your lockfiles and checks them locally, against a copy of the Index it keeps on your machine.
 
-It makes two kinds of request, and neither carries anything from your project:
+It makes three kinds of request, and none carries anything from your project:
 
 - **the Index**, at most once an hour: a `GET` of the Index file, with `User-Agent: blackmere/<version>` and, when it already has a copy, that copy's `ETag`, so the server can answer "not modified". With `--index FILE` it makes no request at all;
+- **the suspicious list** beside it, the same way and as often (see [Confirmed and suspicious](#confirmed-and-suspicious)). With `--index FILE` it is not asked for either: name it with `--suspicious FILE`;
 - **the newest version of Skim**, at most once a day: a `GET` of `https://skim.blackmere.dev/releases/latest.txt`, with the same `User-Agent`. Only when that names a newer release does it download that release.
 
 No lockfile, package name, path, or anything else from your project is in any of them. You don't have to take our word for it: the only code in Skim that touches the network is [`indexsource`](indexsource/indexsource.go) and [`update`](update/update.go). `--deep` reads more of your machine, and sends nothing more: it makes the same requests as any other run.
@@ -141,24 +142,27 @@ blackmere skim [options] [path ...]
 | Option | |
 |---|---|
 | `--json` | Print the result as JSON |
+| `--fail-on LEVEL` | The least sure finding that fails the run: `confirmed` (the default) or `suspicious` |
 | `--index FILE` | Check against this copy of the Index and make no network request |
 | `--index-url URL` | Download the Index from here (also `BLACKMERE_INDEX_URL`) |
+| `--suspicious FILE` | Check against this suspicious list (with `--index`, the only way to have one) |
+| `--suspicious-url URL` | Download the suspicious list from here (also `BLACKMERE_SUSPICIOUS_URL`) |
 | `--max-age AGE` | Exit with 2 if the Index copy is older than this, e.g. `36h` or `3d` |
 | `--set-aside FILE` | Read set-aside findings from this file (default `skim-set-aside.txt`) |
 | `--no-set-aside` | Ignore any set-aside file |
-| `--hook` | Print only what should stop a commit |
-| `--install-hook` | Install a git pre-commit hook that runs `blackmere skim --hook` |
+| `--hook` | Print only what should stop a commit, and releases under review |
+| `--install-hook` | Install a git pre-commit hook that runs `blackmere skim --hook` (with `--fail-on`, as given) |
 | `--deep` | Also read what is installed, what the source names, and this machine's package caches |
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Everything was checked and nothing known was found |
-| `1` | A known compromise was found |
+| `0` | Everything was checked and nothing that fails the run was found |
+| `1` | A known compromise was found, or, with `--fail-on suspicious`, a release under review |
 | `2` | Something could not be checked. Never treat this as clean |
 
-A lockfile that cannot be read, a version that cannot be compared, no Index, or one older than `--max-age`: each of these is exit 2, not 0.
+A lockfile that cannot be read, a version that cannot be compared, no Index, or one older than `--max-age`: each of these is exit 2, not 0. With `--fail-on suspicious`, so is a run with no suspicious list to look in.
 
 ### In CI
 
@@ -174,7 +178,9 @@ steps:
   - run: npm run build
 ```
 
-No account and no token: the same two commands work in any CI that has `curl` and `openssl`.
+No account and no token: the same two commands work in any CI that has `curl` and `openssl`. To stop the job on releases under review as well, run `blackmere skim --fail-on suspicious`.
+
+The Index's files and the downloads each answer **100 requests an hour from one address**, and say so in a `RateLimit-Policy` header; past that the answer is `429` with a `Retry-After`, and Skim says in plain words how long until it may ask again. A machine that keeps its copy asks for the Index and the list at most once an hour each. Runners that start empty and share one address each ask afresh, so keep `~/.cache/blackmere` between runs (your CI's cache step), or download the two files once and pass them with `--index FILE --suspicious FILE`.
 
 ### Setting a finding aside
 
@@ -188,9 +194,34 @@ until    2027-01-01
 
 npm packages are written `name@version`, PyPI packages `name==version`. Blocks are separated by a blank line and lines starting with `#` are ignored. A file with any error in it sets nothing aside.
 
+## Confirmed and suspicious
+
+A finding is one of two levels:
+
+- **confirmed**: the Index flags it. A known compromise, on the public record (or the Index's own reviewed list). Every finding before 0.3.0 was one.
+- **suspicious**: a release Blackmere's watcher flagged when it was published, that a review could not clear. It is not proven, and it stays on the list for 14 days at most; one that is proven becomes confirmed. A flag that is cleared never reaches the list.
+
+By default only a confirmed finding fails the run. A suspicious one is shown, marked for review, and leaves the exit code alone. Here with a list made for this example (`blackmere-example` is not a real package):
+
+```
+$ blackmere skim
+package-lock.json         2 packages
+Checking                  2/2
+
+! blackmere-example@1.0.0  suspicious, not proven
+  why                     Obfuscated code that starts a shell, new in this release.
+  flagged                 2026-11-29 by Blackmere's watcher; under review until 2026-12-13
+
+✓ every other package     clear
+
+0 compromised. 1 suspicious, for review. Exit code 0.
+```
+
+`--fail-on suspicious` fails it on both: the same run ends with 1. In the JSON every finding has a `level`, and the releases under review are in `for_review`, each with `why` and `under_review_until`. A finding of either level can be set aside the same way. When the list cannot be had, a run says so on standard error and its report is as it would be without one, unless it fails on suspicious, when it is not checked (exit 2).
+
 ## The Index
 
-The Index is a single file signed with Ed25519. Skim verifies the signature before reading anything in it, keeps the last good copy in your user cache folder, and refuses a copy that is older than the one it has. The public key is in [`indexkeys`](indexkeys).
+The Index is a single file signed with Ed25519. Skim verifies the signature before reading anything in it, keeps the last good copy in your user cache folder, and refuses a copy that is older than the one it has. The suspicious list is a second file signed the same way, by the same key, as a different kind of file: neither can be passed off as the other, and versions of Skim from before the list never read it. The public key is in [`indexkeys`](indexkeys).
 
 ## Development
 

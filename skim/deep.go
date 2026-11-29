@@ -9,7 +9,6 @@ import (
 	"blackmere.dev/skim/caches"
 	"blackmere.dev/skim/check"
 	"blackmere.dev/skim/find"
-	"blackmere.dev/skim/indexcopy"
 	"blackmere.dev/skim/installed"
 	"blackmere.dev/skim/lockfile"
 	"blackmere.dev/skim/refs"
@@ -56,18 +55,19 @@ func remember(all map[string]*pins, f find.File, packages []lockfile.Package) {
 }
 
 func deep(opts Options, folders []folder, pinned map[string]*pins, report *Report) []Lockfile {
+	against := opts.against()
 	var rows []Lockfile
 	for _, f := range folders {
 		before := len(rows)
-		rows = append(rows, installedRows(f, opts.Copy, pinned, report)...)
-		rows = append(rows, sourceRows(f, opts.Copy, report)...)
+		rows = append(rows, installedRows(f, against, pinned, report)...)
+		rows = append(rows, sourceRows(f, against, report)...)
 		projectCaches, err := caches.InProject(f.path, strings.TrimSuffix(f.prefix, "/"))
 		if err != nil {
 			report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s could not be read for the caches a project keeps: %v", shownFolder(f.path), find.Printable(reason(err).Error())))
 		}
 		for _, c := range projectCaches {
 			result, err := caches.Read(c)
-			rows = append(rows, checked(c.Shown, Cache, false, result, err, opts.Copy))
+			rows = append(rows, checked(c.Shown, Cache, false, result, err, against))
 		}
 		if len(rows) == before && f.lockfiles == 0 {
 			report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s has no lockfile, nothing installed and no package named in its source that Skim reads", shownFolder(f.path)))
@@ -75,16 +75,16 @@ func deep(opts Options, folders []folder, pinned map[string]*pins, report *Repor
 	}
 	for _, t := range installed.OnMachine(opts.Machine) {
 		result, err := installed.Read(t)
-		rows = append(rows, checked(t.Shown, Installed, true, result, err, opts.Copy))
+		rows = append(rows, checked(t.Shown, Installed, true, result, err, against))
 	}
 	for _, c := range caches.OnMachine(opts.Machine) {
 		result, err := caches.Read(c)
-		rows = append(rows, checked(c.Shown, Cache, true, result, err, opts.Copy))
+		rows = append(rows, checked(c.Shown, Cache, true, result, err, against))
 	}
 	return rows
 }
 
-func installedRows(f folder, c *indexcopy.Copy, pinned map[string]*pins, report *Report) []Lockfile {
+func installedRows(f folder, a check.Against, pinned map[string]*pins, report *Report) []Lockfile {
 	trees, links, err := installed.InProject(f.path)
 	if err != nil {
 		report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s could not be walked for what is installed in it: %v", shownFolder(f.path), find.Printable(reason(err).Error())))
@@ -96,7 +96,7 @@ func installedRows(f folder, c *indexcopy.Copy, pinned map[string]*pins, report 
 	for _, t := range trees {
 		t.Shown = f.prefix + t.Shown
 		result, err := installed.Read(t)
-		l := checked(t.Shown, Installed, false, result, err, c)
+		l := checked(t.Shown, Installed, false, result, err, a)
 		if p := pinned[filepath.Clean(filepath.Dir(t.Path))]; p != nil && t.Kind == installed.NodeModules {
 			for _, pkg := range result.Packages {
 				if !p.set[pinKey(pkg)] {
@@ -113,7 +113,7 @@ func installedRows(f folder, c *indexcopy.Copy, pinned map[string]*pins, report 
 	return rows
 }
 
-func sourceRows(f folder, c *indexcopy.Copy, report *Report) []Lockfile {
+func sourceRows(f folder, a check.Against, report *Report) []Lockfile {
 	files, links, skipped, err := refs.In(f.path)
 	if err != nil {
 		report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s could not be walked for packages its source names: %v", shownFolder(f.path), find.Printable(reason(err).Error())))
@@ -136,12 +136,12 @@ func sourceRows(f folder, c *indexcopy.Copy, report *Report) []Lockfile {
 		if len(result.Packages)+result.Unpinned+result.NotRegistry == 0 {
 			continue
 		}
-		rows = append(rows, checked(shown, Source, false, result, nil, c))
+		rows = append(rows, checked(shown, Source, false, result, nil, a))
 	}
 	return rows
 }
 
-func checked(shown, kind string, onMachine bool, result lockfile.Result, err error, c *indexcopy.Copy) Lockfile {
+func checked(shown, kind string, onMachine bool, result lockfile.Result, err error, a check.Against) Lockfile {
 	l := Lockfile{Path: shown, Kind: kind, OnMachine: onMachine, Format: result.Format}
 	if err != nil {
 		l.Problem = notRead(err)
@@ -152,8 +152,8 @@ func checked(shown, kind string, onMachine bool, result lockfile.Result, err err
 	l.Checked = len(result.Packages)
 	l.Unpinned, l.NotRegistry, l.Unread = result.Unpinned, result.NotRegistry, result.Unread
 	l.Named = l.Checked + l.Unpinned + l.NotRegistry + l.Unread
-	run := check.Run(result.Packages, c)
-	l.Findings, l.Undecided = run.Findings, run.Undecided
+	run := check.Run(result.Packages, a)
+	l.Findings, l.ForReview, l.Undecided = run.Findings, run.Suspicious, run.Undecided
 	l.Checked -= len(l.Undecided)
 	return l
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,16 +20,16 @@ import (
 const (
 	DefaultURL = "https://api.blackmere.dev/index/v1/copy"
 
+	DefaultListURL = "https://api.blackmere.dev/index/v1/suspicious"
+
 	fetchTimeout = 45 * time.Second
 
 	recheckAfter = time.Hour
-
-	keptName    = "index-copy"
-	etagName    = "index-copy.etag"
-	checkedName = "index-copy.checked"
 )
 
 var ErrNoCopy = errors.New("there is no copy of the Index to check against")
+
+var ErrNoList = errors.New("there is no suspicious list to check against")
 
 type Source struct {
 	URL string
@@ -50,6 +51,47 @@ type Got struct {
 	Problem string
 }
 
+type GotList struct {
+	List *indexcopy.SuspiciousList
+
+	Problem string
+}
+
+type file struct {
+	kept, etag, checked string
+
+	unreachable, address, short, what string
+	none                              error
+	open                              func(data []byte, keys []ed25519.PublicKey) (any, uint64, error)
+}
+
+var (
+	copyFile = file{
+		kept: "index-copy", etag: "index-copy.etag", checked: "index-copy.checked",
+		unreachable: "The Index", address: "the Index's address", short: "the copy", what: "the copy of the Index",
+		none: ErrNoCopy,
+		open: func(data []byte, keys []ed25519.PublicKey) (any, uint64, error) {
+			c, err := indexcopy.Open(data, keys)
+			if err != nil {
+				return nil, 0, err
+			}
+			return c, c.Seq, nil
+		},
+	}
+	listFile = file{
+		kept: "suspicious-list", etag: "suspicious-list.etag", checked: "suspicious-list.checked",
+		unreachable: "The suspicious list", address: "the suspicious list's address", short: "the list", what: "the suspicious list",
+		none: ErrNoList,
+		open: func(data []byte, keys []ed25519.PublicKey) (any, uint64, error) {
+			l, err := indexcopy.OpenSuspicious(data, keys)
+			if err != nil {
+				return nil, 0, err
+			}
+			return l, l.Seq, nil
+		},
+	}
+)
+
 func FromFile(path string, keys []ed25519.PublicKey) (*indexcopy.Copy, error) {
 	data, err := readBounded(path)
 	if err != nil {
@@ -58,70 +100,94 @@ func FromFile(path string, keys []ed25519.PublicKey) (*indexcopy.Copy, error) {
 	return indexcopy.Open(data, keys)
 }
 
+func ListFromFile(path string, keys []ed25519.PublicKey) (*indexcopy.SuspiciousList, error) {
+	data, err := readBounded(path)
+	if err != nil {
+		return nil, err
+	}
+	return indexcopy.OpenSuspicious(data, keys)
+}
+
 func (s Source) Get(ctx context.Context) (Got, error) {
+	v, problem, err := s.get(ctx, copyFile)
+	if err != nil {
+		return Got{}, err
+	}
+	return Got{Copy: v.(*indexcopy.Copy), Problem: problem}, nil
+}
+
+func (s Source) GetList(ctx context.Context) (GotList, error) {
+	v, problem, err := s.get(ctx, listFile)
+	if err != nil {
+		return GotList{}, err
+	}
+	return GotList{List: v.(*indexcopy.SuspiciousList), Problem: problem}, nil
+}
+
+func (s Source) get(ctx context.Context, f file) (any, string, error) {
 	now := time.Now
 	if s.Now != nil {
 		now = s.Now
 	}
-	kept := s.kept()
+	kept, keptSeq := s.kept(f)
 
 	if kept != nil && s.Dir != "" {
-		if info, err := os.Stat(filepath.Join(s.Dir, checkedName)); err == nil {
+		if info, err := os.Stat(filepath.Join(s.Dir, f.checked)); err == nil {
 			if age := now().Sub(info.ModTime()); age >= 0 && age < recheckAfter {
-				return Got{Copy: kept}, nil
+				return kept, "", nil
 			}
 		}
 	}
 
-	data, etag, unchanged, err := s.fetch(ctx, kept != nil)
+	data, etag, unchanged, err := s.fetch(ctx, f, kept != nil)
 	switch {
 	case err != nil:
-		return s.fallBack(kept, "The Index could not be reached ("+err.Error()+").")
+		return s.fallBack(f, kept, f.unreachable+" could not be reached ("+err.Error()+").")
 	case unchanged:
-		return Got{Copy: kept, Problem: notKept(s.touchChecked(now()))}, nil
+		return kept, notKept(f, s.touchChecked(f, now())), nil
 	}
 
-	served, err := indexcopy.Open(data, s.Keys)
+	served, seq, err := f.open(data, s.Keys)
 	if err != nil {
-		return s.fallBack(kept, "What the Index's address served was refused: "+err.Error()+".")
+		return s.fallBack(f, kept, "What "+f.address+" served was refused: "+err.Error()+".")
 	}
-	if kept != nil && served.Seq < kept.Seq {
-		return s.fallBack(kept, "What the Index's address served is older than the copy kept here, and was refused.")
+	if kept != nil && seq < keptSeq {
+		return s.fallBack(f, kept, "What "+f.address+" served is older than "+f.short+" kept here, and was refused.")
 	}
 
-	return Got{Copy: served, Problem: notKept(s.keep(data, etag, now()))}, nil
+	return served, notKept(f, s.keep(f, data, etag, now())), nil
 }
 
-func notKept(err error) string {
+func notKept(f file, err error) string {
 	if err == nil {
 		return ""
 	}
-	return "The copy of the Index could not be kept on this machine (" + plain(err).Error() + "), so it is fetched again on the next run."
+	return capital(f.what) + " could not be kept on this machine (" + plain(err).Error() + "), so it is fetched again on the next run."
 }
 
-func (s Source) fallBack(kept *indexcopy.Copy, problem string) (Got, error) {
+func (s Source) fallBack(f file, kept any, problem string) (any, string, error) {
 	if kept == nil {
-		return Got{}, fmt.Errorf("%w: %s", ErrNoCopy, strings.TrimSuffix(problem, "."))
+		return nil, "", fmt.Errorf("%w: %s", f.none, strings.TrimSuffix(problem, "."))
 	}
-	return Got{Copy: kept, Problem: problem}, nil
+	return kept, problem, nil
 }
 
-func (s Source) kept() *indexcopy.Copy {
+func (s Source) kept(f file) (any, uint64) {
 	if s.Dir == "" {
-		return nil
+		return nil, 0
 	}
-	data, err := readBounded(filepath.Join(s.Dir, keptName))
+	data, err := readBounded(filepath.Join(s.Dir, f.kept))
 	if err != nil {
-		return nil
+		return nil, 0
 	}
-	c, err := indexcopy.Open(data, s.Keys)
+	v, seq, err := f.open(data, s.Keys)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
-	return c
+	return v, seq
 }
 
-func (s Source) fetch(ctx context.Context, haveKept bool) (data []byte, etag string, unchanged bool, err error) {
+func (s Source) fetch(ctx context.Context, f file, haveKept bool) (data []byte, etag string, unchanged bool, err error) {
 	if err := allowed(s.URL); err != nil {
 		return nil, "", false, err
 	}
@@ -135,7 +201,7 @@ func (s Source) fetch(ctx context.Context, haveKept bool) (data []byte, etag str
 		request.Header.Set("User-Agent", s.Agent)
 	}
 	if haveKept && s.Dir != "" {
-		if tag, err := os.ReadFile(filepath.Join(s.Dir, etagName)); err == nil && len(tag) > 0 && len(tag) < 256 {
+		if tag, err := os.ReadFile(filepath.Join(s.Dir, f.etag)); err == nil && len(tag) > 0 && len(tag) < 256 {
 			request.Header.Set("If-None-Match", strings.TrimSpace(string(tag)))
 		}
 	}
@@ -160,6 +226,8 @@ func (s Source) fetch(ctx context.Context, haveKept bool) (data []byte, etag str
 		}
 		return nil, "", true, nil
 	case http.StatusOK:
+	case http.StatusTooManyRequests:
+		return nil, "", false, limited(response.Header, s.now())
 	default:
 		return nil, "", false, fmt.Errorf("the server answered %d", response.StatusCode)
 	}
@@ -173,18 +241,94 @@ func (s Source) fetch(ctx context.Context, haveKept bool) (data []byte, etag str
 	return data, response.Header.Get("ETag"), false, nil
 }
 
-func (s Source) keep(data []byte, etag string, now time.Time) error {
+func (s Source) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func limited(h http.Header, now time.Time) error {
+	what := "this address has asked for the Index's files more often than the Index allows"
+	if q, w, ok := policy(h.Get("RateLimit-Policy")); ok {
+		what = fmt.Sprintf("this address has asked for the Index's files %d times in %s, the most one address may", q, span(time.Duration(w)*time.Second))
+	}
+	if wait, ok := retryAfter(h.Get("Retry-After"), now); ok {
+		what += "; it may ask again in " + span(wait)
+	}
+	return errors.New(what)
+}
+
+func policy(field string) (q, w int, ok bool) {
+	first, _, _ := strings.Cut(field, ",")
+	for _, param := range strings.Split(first, ";")[1:] {
+		name, value, _ := strings.Cut(strings.TrimSpace(param), "=")
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			continue
+		}
+		switch name {
+		case "q":
+			q = n
+		case "w":
+			w = n
+		}
+	}
+	return q, w, q > 0 && w > 0
+}
+
+func retryAfter(field string, now time.Time) (time.Duration, bool) {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.Atoi(field); err == nil {
+		if seconds < 0 {
+			return 0, false
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	when, err := http.ParseTime(field)
+	if err != nil {
+		return 0, false
+	}
+	return max(when.Sub(now), 0), true
+}
+
+func span(d time.Duration) string {
+	switch minutes := int((d + time.Minute - 1) / time.Minute); {
+	case minutes <= 1:
+		return "a minute"
+	case minutes < 60:
+		return fmt.Sprintf("%d minutes", minutes)
+	case minutes%60 == 0 && minutes == 60:
+		return "an hour"
+	case minutes%60 == 0:
+		return fmt.Sprintf("%d hours", minutes/60)
+	default:
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+}
+
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func (s Source) keep(f file, data []byte, etag string, now time.Time) error {
 	if s.Dir == "" {
 		return nil
 	}
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
-	if err := replace(filepath.Join(s.Dir, keptName), data); err != nil {
+	if err := replace(filepath.Join(s.Dir, f.kept), data); err != nil {
 		return err
 	}
 
-	tagPath := filepath.Join(s.Dir, etagName)
+	tagPath := filepath.Join(s.Dir, f.etag)
 	if etag != "" && len(etag) < 256 {
 		if err := replace(tagPath, []byte(etag)); err != nil {
 			return err
@@ -192,14 +336,14 @@ func (s Source) keep(data []byte, etag string, now time.Time) error {
 	} else if err := os.Remove(tagPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return s.touchChecked(now)
+	return s.touchChecked(f, now)
 }
 
-func (s Source) touchChecked(now time.Time) error {
+func (s Source) touchChecked(f file, now time.Time) error {
 	if s.Dir == "" {
 		return nil
 	}
-	path := filepath.Join(s.Dir, checkedName)
+	path := filepath.Join(s.Dir, f.checked)
 	if err := replace(path, nil); err != nil {
 		return err
 	}

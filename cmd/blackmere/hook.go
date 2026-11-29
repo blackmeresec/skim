@@ -6,20 +6,34 @@ import (
 	"os"
 	"path/filepath"
 
+	"blackmere.dev/skim/check"
 	"blackmere.dev/skim/find"
 )
 
-const hookScript = `#!/bin/sh
-# Put here by "blackmere skim --install-hook". It stops a commit while a lockfile in this
-# repository pins a known compromise, or cannot be checked. Delete this file to take it away.
-exec blackmere skim --hook
-`
+func hookLine(failOn check.Level) string {
+	if failOn == check.Suspicious {
+		return "blackmere skim --hook --fail-on suspicious"
+	}
+	return "blackmere skim --hook"
+}
 
-const hookLine = "blackmere skim --hook"
+func stops(failOn check.Level) string {
+	if failOn == check.Suspicious {
+		return "a known compromise or a release under review"
+	}
+	return "a known compromise"
+}
 
-func installHook(out, errOut *output) int {
+func hookScript(failOn check.Level) string {
+	return "#!/bin/sh\n" +
+		"# Put here by \"blackmere skim --install-hook\". It stops a commit while a lockfile in this\n" +
+		"# repository pins " + stops(failOn) + ", or cannot be checked. Delete this file to take it away.\n" +
+		"exec " + hookLine(failOn) + "\n"
+}
+
+func installHook(failOn check.Level, out, errOut *output) int {
 	refuse := func(why string) int {
-		errOut.printf("blackmere skim: %s\nTo add the check by hand, put this line in the repository's pre-commit hook:\n  %s\n", why, hookLine)
+		errOut.printf("blackmere skim: %s\nTo add the check by hand, put this line in the repository's pre-commit hook:\n  %s\n", why, hookLine(failOn))
 		return exitNotChecked
 	}
 	hooks := filepath.Join(".git", "hooks")
@@ -41,19 +55,20 @@ func installHook(out, errOut *output) int {
 	}
 
 	path := filepath.Join(hooks, "pre-commit")
+	script := hookScript(failOn)
 	existing, err := find.ReadFile(path, 1<<20)
 	switch {
-	case err == nil && string(existing) == hookScript:
+	case err == nil && string(existing) == script:
 		out.printf("The hook is already in %s.\n", filepath.ToSlash(path))
 		return exitClear
 	case err == nil || !errors.Is(err, fs.ErrNotExist):
 		return refuse("there is already a pre-commit hook in this repository, and Skim does not change it.")
 	}
-	if err := writeNew(path, hookScript); err != nil {
+	if err := writeNew(path, script); err != nil {
 		return refuse(find.Printable(err.Error()) + ".")
 	}
-	out.printf("The hook is in %s. A commit is now stopped while a lockfile here pins a known compromise.\n", filepath.ToSlash(path))
-	out.printf("If this repository keeps its hooks somewhere else (core.hooksPath, husky), add the line \"%s\" there instead.\n", hookLine)
+	out.printf("The hook is in %s. A commit is now stopped while a lockfile here pins %s.\n", filepath.ToSlash(path), stops(failOn))
+	out.printf("If this repository keeps its hooks somewhere else (core.hooksPath, husky), add the line \"%s\" there instead.\n", hookLine(failOn))
 	return exitClear
 }
 

@@ -50,7 +50,7 @@ func deepText(p *printer, rows []Lockfile) {
 	}
 	section("On this machine", onMachine)
 	for _, l := range rows {
-		if l.Problem == "" && len(l.Findings) == 0 && len(l.Aside) == 0 && len(l.Undecided) == 0 && l.Unread == 0 && len(l.LeftOver) == 0 && l.Checked == l.Named {
+		if l.Problem == "" && len(l.Findings) == 0 && len(l.ForReview) == 0 && len(l.Aside) == 0 && len(l.Undecided) == 0 && l.Unread == 0 && len(l.LeftOver) == 0 && l.Checked == l.Named {
 			continue
 		}
 		p.line("")

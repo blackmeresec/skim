@@ -306,7 +306,7 @@ func seal(t *testing.T, body string, key ed25519.PrivateKey) []byte {
 	}
 	id := KeyID(key.Public().(ed25519.PublicKey))
 	out := append([]byte(magic), id[:]...)
-	out = append(out, ed25519.Sign(key, signed(payload.Bytes()))...)
+	out = append(out, ed25519.Sign(key, theCopy.signed(payload.Bytes()))...)
 	return append(out, payload.Bytes()...)
 }
 

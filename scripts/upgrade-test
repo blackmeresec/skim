@@ -62,6 +62,11 @@ cp -R "$NEW" "$site/releases/$new"
 cp "$NEW/install.sh" "$site/install.sh"
 printf '%s\n' "$new" > "$site/releases/latest.txt"
 cp "$INDEX" "$scratch/index/copy"
+served_list=no
+if [ -f "$(dirname "$INDEX")/suspicious" ]; then
+  cp "$(dirname "$INDEX")/suspicious" "$scratch/index/suspicious"
+  served_list=yes
+fi
 chmod -R a+rX "$site" "$scratch/index"
 chown 65534:65534 "$scratch/caddy"
 cat > "$scratch/Caddyfile" << 'CADDY'
@@ -81,6 +86,12 @@ api.blackmere.dev {
 	handle /index/v1/copy {
 		root * /srv/index
 		rewrite * /copy
+		header Content-Type "application/octet-stream"
+		file_server
+	}
+	handle /index/v1/suspicious {
+		root * /srv/index
+		rewrite * /suspicious
 		header Content-Type "application/octet-stream"
 		file_server
 	}
@@ -183,6 +194,9 @@ for old in "${earlier[@]}"; do
   check "the first run then updates by itself" says "$said" "blackmere: updated from $old to $new; the next run uses it."
   check "the second run, by $new, gives the same result" line_is "$said" "    | second run: 1"
   check "both runs found node-ipc 10.1.1" test "$(count "$said" 'node-ipc@10.1.1')" -eq 2
+  if [ "$served_list" = yes ]; then
+    check "the second run, by $new, read the suspicious list" test "$(count "$said" 'were not looked for')" -eq 0
+  fi
 
   gate "$old d. installed by its own installer as root; the install line run again as root"
   said=$(client 0 "$installed && $line && for f in /usr/local/bin/blackmere $mine; do if [ -f \"\$f\" ]; then echo \"now: \$(\"\$f\" version)\"; fi; done")

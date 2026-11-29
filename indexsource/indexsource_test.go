@@ -37,9 +37,11 @@ func copyWith(t *testing.T, seq uint64, key ed25519.PrivateKey) []byte {
 
 type server struct {
 	*httptest.Server
-	body     []byte
-	tag      string
-	status   int
+	body   []byte
+	tag    string
+	status int
+
+	header   http.Header
 	requests []*http.Request
 }
 
@@ -48,6 +50,9 @@ func newServer(t *testing.T) *server {
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests = append(s.requests, r)
 		if s.status != http.StatusOK {
+			for name, values := range s.header {
+				w.Header()[name] = values
+			}
 			w.WriteHeader(s.status)
 			return
 		}
@@ -101,7 +106,7 @@ func TestTheWholeLifeOfAKeptCopy(t *testing.T) {
 	if len(srv.requests) != 1 {
 		t.Fatalf("%d requests, want 1", len(srv.requests))
 	}
-	if kept, err := os.ReadFile(filepath.Join(source.Dir, keptName)); err != nil || !bytes.Equal(kept, srv.body) {
+	if kept, err := os.ReadFile(filepath.Join(source.Dir, copyFile.kept)); err != nil || !bytes.Equal(kept, srv.body) {
 		t.Fatalf("the copy was not kept as it was served: %v", err)
 	}
 	if info, err := os.Stat(source.Dir); err != nil || info.Mode().Perm() != 0o700 {
@@ -169,7 +174,7 @@ func TestTheWholeLifeOfAKeptCopy(t *testing.T) {
 		t.Fatalf("a copy by another key: seq %d, problem %q", got.Copy.Seq, got.Problem)
 	}
 
-	if kept := fileAt(t, filepath.Join(source.Dir, keptName)); !bytes.Equal(kept, copyWith(t, 20, private)) {
+	if kept := fileAt(t, filepath.Join(source.Dir, copyFile.kept)); !bytes.Equal(kept, copyWith(t, 20, private)) {
 		t.Fatal("a refused copy replaced the kept one")
 	}
 
@@ -208,7 +213,7 @@ func TestWithNothingKeptAFailureIsNoCopy(t *testing.T) {
 		if !errors.Is(err, ErrNoCopy) || got.Copy != nil {
 			t.Errorf("%s: %v, want ErrNoCopy and no copy", name, err)
 		}
-		if _, statErr := os.Stat(filepath.Join(dir, keptName)); statErr == nil {
+		if _, statErr := os.Stat(filepath.Join(dir, copyFile.kept)); statErr == nil {
 			t.Errorf("%s: something was kept", name)
 		}
 	}
@@ -264,26 +269,26 @@ func TestAKeptFileThatDoesNotCheckOutIsNotUsed(t *testing.T) {
 		srv := newServer(t)
 		srv.body = copyWith(t, 10, private)
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, keptName), planted, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, copyFile.kept), planted, 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := os.WriteFile(filepath.Join(dir, checkedName), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, copyFile.checked), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, err := Source{URL: srv.URL, Dir: dir, Keys: []ed25519.PublicKey{public}}.Get(context.Background())
 		if err != nil || got.Copy.Seq != 10 {
 			t.Errorf("%s planted: %v", name, err)
 		}
-		if kept := fileAt(t, filepath.Join(dir, keptName)); !bytes.Equal(kept, srv.body) {
+		if kept := fileAt(t, filepath.Join(dir, copyFile.kept)); !bytes.Equal(kept, srv.body) {
 			t.Errorf("%s planted: it was not replaced by the good copy", name)
 		}
 
 		srv.Close()
-		if err := os.WriteFile(filepath.Join(dir, keptName), planted, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, copyFile.kept), planted, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(filepath.Join(dir, checkedName)); err != nil {
+		if err := os.Remove(filepath.Join(dir, copyFile.checked)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := (Source{URL: srv.URL, Dir: dir, Keys: []ed25519.PublicKey{public}}).Get(context.Background()); !errors.Is(err, ErrNoCopy) {

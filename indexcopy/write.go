@@ -2,26 +2,17 @@ package indexcopy
 
 import (
 	"bytes"
-	"compress/gzip"
 	"crypto/ed25519"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 func Write(w io.Writer, head Head, entries []Entry, key ed25519.PrivateKey) error {
-	if len(key) != ed25519.PrivateKeySize {
-		return errors.New("the signing key is not an Ed25519 private key")
-	}
-	if head.Seq == 0 {
-		return errors.New("a copy needs a sequence number above zero")
-	}
-	if head.Made.IsZero() {
-		return errors.New("a copy needs the time it was made")
+	if err := checkSealing(head, key, theCopy); err != nil {
+		return err
 	}
 
 	sorted := make([]*Entry, len(entries))
@@ -39,11 +30,7 @@ func Write(w io.Writer, head Head, entries []Entry, key ed25519.PrivateKey) erro
 	}
 
 	var body bytes.Buffer
-	fmt.Fprintf(&body, "%s\t%s\n", bodyTitle, bodyForm)
-	fmt.Fprintf(&body, "made\t%s\n", head.Made.UTC().Format(time.RFC3339))
-	fmt.Fprintf(&body, "seq\t%d\n", head.Seq)
-	fmt.Fprintf(&body, "entries\t%d\n", len(sorted))
-	body.WriteByte('\n')
+	writeHead(&body, head, len(sorted), theCopy)
 	for _, e := range sorted {
 		line := e.line()
 
@@ -53,44 +40,7 @@ func Write(w io.Writer, head Head, entries []Entry, key ed25519.PrivateKey) erro
 		body.WriteString(line)
 		body.WriteByte('\n')
 	}
-	if body.Len() > MaxBody {
-		return fmt.Errorf("the body is %d bytes, over the %d a reader takes", body.Len(), MaxBody)
-	}
-
-	var payload bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&payload, gzip.BestCompression)
-	if err != nil {
-		return err
-	}
-	if _, err := zw.Write(body.Bytes()); err != nil {
-		return err
-	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	if headerLen+payload.Len() > MaxFile {
-		return fmt.Errorf("the copy is %d bytes, over the %d a reader takes", headerLen+payload.Len(), MaxFile)
-	}
-
-	public, ok := key.Public().(ed25519.PublicKey)
-	if !ok {
-		return errors.New("the signing key has no Ed25519 public half")
-	}
-	id := KeyID(public)
-	signature := ed25519.Sign(key, signed(payload.Bytes()))
-
-	for _, part := range [][]byte{[]byte(magic), id[:], signature, payload.Bytes()} {
-		if _, err := w.Write(part); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func signed(payload []byte) []byte {
-	message := make([]byte, 0, len(signingContext)+len(payload))
-	message = append(message, signingContext...)
-	return append(message, payload...)
+	return writeSigned(w, body.Bytes(), key, theCopy)
 }
 
 func before(a, b *Entry) bool {

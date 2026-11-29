@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"blackmere.dev/skim/check"
 	"blackmere.dev/skim/lockfile"
 	"blackmere.dev/skim/setaside"
 )
@@ -15,6 +16,7 @@ const (
 	markFinding    = "✗"
 	markNotChecked = "?"
 	markAside      = "-"
+	markReview     = "!"
 )
 
 const column = 26
@@ -70,6 +72,9 @@ func Text(w io.Writer, r Report) error {
 func lastLine(r Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d compromised.", r.Compromised())
+	if n := r.ForReview(); n > 0 {
+		fmt.Fprintf(&b, " %d suspicious, for review.", n)
+	}
 	if n := r.SetAside(); n > 0 {
 		fmt.Fprintf(&b, " %d set aside.", n)
 	}
@@ -93,7 +98,7 @@ func one(p *printer, l Lockfile) {
 	findings(p, l)
 	switch {
 	case len(l.Findings) > 0:
-	case len(l.Aside) > 0 || len(l.Undecided) > 0:
+	case len(l.Aside) > 0 || len(l.Undecided) > 0 || len(l.ForReview) > 0:
 		p.line("")
 		p.row(markClear+" every other package", "clear")
 	default:
@@ -110,7 +115,7 @@ func many(p *printer, lockfiles []Lockfile) {
 		p.line("%s%s", pad(l.Path, width+4), status(l))
 	}
 	for _, l := range lockfiles {
-		if l.Problem == "" && len(l.Findings) == 0 && len(l.Aside) == 0 && len(l.Undecided) == 0 && l.Checked == l.Named {
+		if l.Problem == "" && len(l.Findings) == 0 && len(l.ForReview) == 0 && len(l.Aside) == 0 && len(l.Undecided) == 0 && l.Checked == l.Named {
 			continue
 		}
 		p.line("")
@@ -128,14 +133,28 @@ func status(l Lockfile) string {
 	if l.Problem != "" {
 		return markNotChecked + " not checked"
 	}
-	s := markClear + " clear"
-	switch found, undecided := len(l.Findings), len(l.Undecided); {
-	case found > 0 && undecided > 0:
-		s = fmt.Sprintf("%s %d compromised, %d not checked", markFinding, found, undecided)
-	case found > 0:
-		s = fmt.Sprintf("%s %d compromised", markFinding, found)
-	case undecided > 0:
-		s = fmt.Sprintf("%s %d not checked", markNotChecked, undecided)
+	var parts []string
+	if n := len(l.Findings); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d compromised", n))
+	}
+	if n := len(l.ForReview); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d suspicious", n))
+	}
+	if n := len(l.Undecided); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d not checked", n))
+	}
+	mark := markClear
+	switch {
+	case len(l.Findings) > 0:
+		mark = markFinding
+	case len(l.Undecided) > 0:
+		mark = markNotChecked
+	case len(l.ForReview) > 0:
+		mark = markReview
+	}
+	s := mark + " clear"
+	if len(parts) > 0 {
+		s = mark + " " + strings.Join(parts, ", ")
 	}
 	if n := len(l.Aside); n > 0 {
 		s += fmt.Sprintf(", %d set aside", n)
@@ -156,16 +175,21 @@ func gaps(p *printer, l Lockfile) {
 	if l.Unread > 0 {
 		p.row("  not checked", fmt.Sprintf("%d whose name and version could not be read", l.Unread))
 	}
-	if n := len(l.LeftOver); n > 0 && len(l.Findings) == 0 {
+	if n := len(l.LeftOver); n > 0 && len(l.Findings)+len(l.ForReview) == 0 {
 		p.row("  left over", fmt.Sprintf("%s that %s no longer names, still installed", count(n, "package"), l.LeftOverOf))
 	}
 }
 
 func findings(p *printer, l Lockfile) {
-	for i, f := range l.Findings {
-		if i > 0 {
+	first := true
+	gap := func() {
+		if !first {
 			p.line("")
 		}
+		first = false
+	}
+	for _, f := range l.Findings {
+		gap()
 		shown := shownPackage(f.Package)
 		p.row(markFinding+" "+shown, "compromised")
 		switch {
@@ -176,27 +200,38 @@ func findings(p *printer, l Lockfile) {
 		default:
 			p.row("  move to", "the record names no version")
 		}
-		if f.Package.From == lockfile.OtherRegistry {
-			p.row("  from", f.Package.Registry+", not the public registry")
-		}
-		where(p, l, f.Package)
-		if entry, ok := l.Expired[shown]; ok {
-			p.row("  set aside", "until "+entry.Until+", which has passed")
-		}
+		from(p, l, f)
 	}
-	for i, a := range l.Aside {
-		if i > 0 || len(l.Findings) > 0 {
-			p.line("")
+	for _, f := range l.ForReview {
+		gap()
+		p.row(markReview+" "+shownPackage(f.Package), "suspicious, not proven")
+		p.row("  why", f.Note)
+		p.row("  flagged", f.Since+" by Blackmere's watcher; under review until "+f.Until)
+		from(p, l, f)
+	}
+	for _, a := range l.Aside {
+		gap()
+		what := "set aside until " + a.Entry.Until
+		if a.Finding.Level == check.Suspicious {
+			what = "suspicious, " + what
 		}
-		p.row(markAside+" "+shownPackage(a.Finding.Package), "set aside until "+a.Entry.Until)
+		p.row(markAside+" "+shownPackage(a.Finding.Package), what)
 		p.row("  note", a.Entry.Note)
 	}
-	for i, pkg := range l.Undecided {
-		if i > 0 || len(l.Findings)+len(l.Aside) > 0 {
-			p.line("")
-		}
+	for _, pkg := range l.Undecided {
+		gap()
 		p.row(markNotChecked+" "+shownPackage(pkg), "not checked")
 		p.row("  why", UndecidedWhy(pkg))
+	}
+}
+
+func from(p *printer, l Lockfile, f check.Finding) {
+	if f.Package.From == lockfile.OtherRegistry {
+		p.row("  from", f.Package.Registry+", not the public registry")
+	}
+	where(p, l, f.Package)
+	if entry, ok := l.Expired[shownPackage(f.Package)]; ok {
+		p.row("  set aside", "until "+entry.Until+", which has passed")
 	}
 }
 
@@ -213,13 +248,26 @@ func count(n int, what string) string {
 
 func Hook(w io.Writer, r Report) error {
 	p := &printer{w: w}
-	if r.ExitCode() == ExitClear {
+	code := r.ExitCode()
+	if code == ExitClear && r.ForReview() == 0 {
 		return nil
 	}
 	for _, l := range r.Lockfiles {
 		for _, f := range l.Findings {
 			p.line("%s %s is compromised", markFinding, shownPackage(f.Package))
 		}
+	}
+	for _, l := range r.Lockfiles {
+		for _, f := range l.ForReview {
+			if r.FailOn == check.Suspicious {
+				p.line("%s %s is suspicious: %s", markFinding, shownPackage(f.Package), f.Note)
+			} else {
+				p.line("%s %s is suspicious, for review: %s", markReview, shownPackage(f.Package), f.Note)
+			}
+		}
+	}
+	if code == ExitClear {
+		return p.err
 	}
 	for _, l := range r.Lockfiles {
 		if l.Problem != "" {
