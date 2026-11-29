@@ -44,6 +44,8 @@ type Package struct {
 	Registry string
 
 	Line int
+
+	Where string
 }
 
 type Result struct {
@@ -52,6 +54,8 @@ type Result struct {
 	NotRegistry int
 
 	Unpinned int
+
+	Unread int
 
 	Format string
 }

@@ -193,6 +193,37 @@ func ReadFile(path string, limit int) (data []byte, err error) {
 	return data, nil
 }
 
+func ReadPrefix(path string, n int) (data []byte, err error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, reason(err)
+	}
+	if before.Mode()&fs.ModeSymlink != 0 {
+		return nil, ErrLink
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
+	if err != nil {
+		return nil, reason(err)
+	}
+	defer func() {
+		if closeErr := f.Close(); err == nil && closeErr != nil {
+			data, err = nil, reason(closeErr)
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, reason(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("it is not a file")
+	}
+	data, err = io.ReadAll(io.LimitReader(f, int64(n)))
+	if err != nil {
+		return nil, reason(err)
+	}
+	return data, nil
+}
+
 func reason(err error) error {
 	var pathError *fs.PathError
 	if errors.As(err, &pathError) {

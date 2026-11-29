@@ -17,6 +17,7 @@ import (
 	"blackmere.dev/skim/lockfile/pnpmlock"
 	"blackmere.dev/skim/lockfile/requirements"
 	"blackmere.dev/skim/lockfile/yarnlock"
+	"blackmere.dev/skim/machine"
 	"blackmere.dev/skim/setaside"
 )
 
@@ -41,6 +42,10 @@ type Options struct {
 	Aside *setaside.List
 
 	Today time.Time
+
+	Deep bool
+
+	Machine machine.Env
 }
 
 type SetAside struct {
@@ -67,6 +72,15 @@ type Lockfile struct {
 	Undecided []lockfile.Package
 
 	Problem string
+
+	Kind string
+
+	OnMachine bool
+
+	Unread int
+
+	LeftOver   map[string]bool
+	LeftOverOf string
 }
 
 type Report struct {
@@ -99,7 +113,7 @@ func (r Report) Unchecked() int {
 		if l.Problem != "" {
 			n++
 		}
-		n += len(l.Undecided)
+		n += len(l.Undecided) + l.Unread
 	}
 	return n
 }
@@ -126,6 +140,7 @@ func Run(opts Options) Report {
 	}
 
 	var files []find.File
+	var folders []folder
 	seen := map[string]bool{}
 	add := func(f find.File) {
 		key := filepath.Clean(f.Path)
@@ -151,10 +166,11 @@ func Run(opts Options) Report {
 			if clean := filepath.Clean(path); clean != "." {
 				prefix = find.Printable(filepath.ToSlash(clean)) + "/"
 			}
+			folders = append(folders, folder{path: path, prefix: prefix, lockfiles: len(found)})
 			for _, link := range links {
 				report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s%s is a link, and Skim follows none: it was not read", prefix, link))
 			}
-			if len(found) == 0 && len(links) == 0 {
+			if len(found) == 0 && len(links) == 0 && !opts.Deep {
 				report.NotChecked = append(report.NotChecked, fmt.Sprintf("%s has no lockfile in it that Skim reads (package-lock.json, pnpm-lock.yaml, yarn.lock, requirements.txt)", shownFolder(path)))
 			}
 			for _, f := range found {
@@ -172,10 +188,19 @@ func Run(opts Options) Report {
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Shown < files[j].Shown })
 
-	used := map[int]bool{}
+	var rows []Lockfile
+	pinned := map[string]*pins{}
 	for _, f := range files {
-		l := readAndCheck(f, opts.Copy)
+		l, packages := readAndCheck(f, opts.Copy)
+		rows = append(rows, l)
+		remember(pinned, f, packages)
+	}
+	if opts.Deep {
+		rows = append(rows, deep(opts, folders, pinned, &report)...)
+	}
 
+	used := map[int]bool{}
+	for _, l := range rows {
 		standing := l.Findings[:0]
 		for _, finding := range l.Findings {
 			p := finding.Package
@@ -208,13 +233,12 @@ func Run(opts Options) Report {
 	return report
 }
 
-func readAndCheck(f find.File, c *indexcopy.Copy) Lockfile {
+func readAndCheck(f find.File, c *indexcopy.Copy) (Lockfile, []lockfile.Package) {
 	data, err := find.Read(f)
 	if err != nil {
-		return Lockfile{Path: f.Shown, Problem: notRead(err)}
+		return Lockfile{Path: f.Shown, Problem: notRead(err)}, nil
 	}
-	l, _ := CheckBytes(f.Shown, f.Format, data, c)
-	return l
+	return CheckBytes(f.Shown, f.Format, data, c)
 }
 
 func CheckBytes(shown, format string, data []byte, c *indexcopy.Copy) (Lockfile, []lockfile.Package) {

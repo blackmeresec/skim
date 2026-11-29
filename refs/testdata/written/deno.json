@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "chalk": "npm:chalk@5.3.0",
+    "react": "https://esm.sh/react@18.2.0",
+    "@std/path": "jsr:@std/path@^1.0.0"
+  }
+}

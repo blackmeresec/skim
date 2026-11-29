@@ -2,6 +2,7 @@ package skim
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 
@@ -25,6 +26,10 @@ type jsonFinding struct {
 
 	Note  string `json:"note,omitempty"`
 	Until string `json:"until,omitempty"`
+
+	Kind     string `json:"kind,omitempty"`
+	Where    string `json:"where,omitempty"`
+	LeftOver bool   `json:"left_over,omitempty"`
 }
 
 type jsonLockfile struct {
@@ -37,6 +42,11 @@ type jsonLockfile struct {
 	Compromised    int    `json:"compromised"`
 	SetAside       int    `json:"set_aside,omitempty"`
 	NotChecked     string `json:"not_checked,omitempty"`
+
+	Kind          string `json:"kind,omitempty"`
+	OnThisMachine bool   `json:"on_this_machine,omitempty"`
+	NotRead       int    `json:"not_read,omitempty"`
+	LeftOver      int    `json:"left_over,omitempty"`
 }
 
 type jsonIndex struct {
@@ -72,6 +82,7 @@ func JSON(w io.Writer, r Report, c *indexcopy.Copy) error {
 			Path: l.Path, Format: l.Format, Packages: l.Named, Checked: l.Checked,
 			NoExactVersion: l.Unpinned, NotARegistry: l.NotRegistry,
 			Compromised: len(l.Findings), SetAside: len(l.Aside), NotChecked: l.Problem,
+			Kind: l.Kind, OnThisMachine: l.OnMachine, NotRead: l.Unread, LeftOver: len(l.LeftOver),
 		})
 		if l.Problem != "" {
 			out.NotChecked = append(out.NotChecked, l.Path+": "+l.Problem)
@@ -79,15 +90,22 @@ func JSON(w io.Writer, r Report, c *indexcopy.Copy) error {
 		for _, pkg := range l.Undecided {
 			out.NotChecked = append(out.NotChecked, l.Path+": "+shownPackage(pkg)+": "+UndecidedWhy(pkg))
 		}
+		if l.Unread > 0 {
+			out.NotChecked = append(out.NotChecked, fmt.Sprintf("%s: %d whose name and version could not be read", l.Path, l.Unread))
+		}
+		deep := func(finding jsonFinding, pkg lockfile.Package) jsonFinding {
+			finding.Kind, finding.Where, finding.LeftOver = l.Kind, pkg.Where, l.LeftOver[shownPackage(pkg)]
+			return finding
+		}
 		for _, f := range l.Findings {
-			finding := findingOf(f, l.Path)
+			finding := deep(findingOf(f, l.Path), f.Package)
 			if entry, ok := l.Expired[shownPackage(f.Package)]; ok {
 				finding.Note, finding.Until = entry.Note, entry.Until
 			}
 			out.Compromised = append(out.Compromised, finding)
 		}
 		for _, a := range l.Aside {
-			finding := findingOf(a.Finding, l.Path)
+			finding := deep(findingOf(a.Finding, l.Path), a.Finding.Package)
 			finding.Note, finding.Until = a.Entry.Note, a.Entry.Until
 			out.SetAside = append(out.SetAside, finding)
 		}

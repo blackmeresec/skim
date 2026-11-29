@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"blackmere.dev/skim/find"
 	"blackmere.dev/skim/indexcopy"
 	"blackmere.dev/skim/indexsource"
+	"blackmere.dev/skim/machine"
 	"blackmere.dev/skim/setaside"
 	"blackmere.dev/skim/skim"
 )
@@ -30,6 +32,14 @@ After a run it updates itself to the newest release, at most once a day, checked
 release key as the installer checks it: never in CI, never with --index, --hook or --json, and
 never when BLACKMERE_NO_UPDATE is set.
 
+With --deep it reads beyond the lockfiles as well, for what no lockfile names: what is
+installed (node_modules, Python environments) in each folder and in this machine's shared
+places (global npm, npx, the system's and the user's Python, pyenv, conda, pipx, uv tools);
+packages the source names itself (npm: and CDN imports, PEP 723 script blocks, install
+commands in scripts, Dockerfiles and CI files); and the package managers' caches on this
+machine (npm, yarn, pnpm, bun, Deno, pip, uv), which hold what was downloaded here even after
+every project moved off it. It all stays on this machine, as every run does.
+
 It ends with:
   0  everything was checked and nothing known was found
   1  a known compromise was found
@@ -45,16 +55,17 @@ Options:
   --no-set-aside     Set nothing aside, whatever file is there.
   --hook             Print as a commit hook does: only what stops the commit.
   --install-hook     Put a pre-commit hook in this repository that runs "blackmere skim --hook".
+  --deep             Read what is installed, what the source names, and this machine's caches.
   --help             Print this.
 `
 
 const staleAfter = 72 * time.Hour
 
 type skimOptions struct {
-	json, hook, installHook, noAside, help bool
-	indexFile, indexURL, asideFile         string
-	maxAge                                 time.Duration
-	paths                                  []string
+	json, hook, installHook, noAside, help, deep bool
+	indexFile, indexURL, asideFile               string
+	maxAge                                       time.Duration
+	paths                                        []string
 }
 
 func parseSkim(args []string) (skimOptions, error) {
@@ -93,6 +104,8 @@ func parseSkim(args []string) (skimOptions, error) {
 			o.hook = true
 		case "--install-hook":
 			o.installHook = true
+		case "--deep":
+			o.deep = true
 		case "--no-set-aside":
 			o.noAside = true
 		case "--help", "-h":
@@ -115,7 +128,7 @@ func parseSkim(args []string) (skimOptions, error) {
 			return o, err
 		}
 		switch name {
-		case "--json", "--hook", "--install-hook", "--no-set-aside", "--help", "-h":
+		case "--json", "--hook", "--install-hook", "--no-set-aside", "--help", "-h", "--deep":
 			if hasValue {
 				return o, fmt.Errorf("%s takes no value", name)
 			}
@@ -124,6 +137,8 @@ func parseSkim(args []string) (skimOptions, error) {
 	switch {
 	case o.json && o.hook:
 		return o, errors.New("--json and --hook are two ways to print, and one run prints one way")
+	case o.deep && (o.hook || o.installHook):
+		return o, errors.New("--deep reads the whole machine, and a commit hook must not wait on that: run blackmere skim --deep by itself")
 	case o.noAside && o.asideFile != "":
 		return o, errors.New("--set-aside and --no-set-aside cannot both be meant")
 	case o.indexFile != "" && o.indexURL != "":
@@ -181,7 +196,7 @@ func runSkim(args []string, out, errOut *output) int {
 	}
 
 	aside, asideProblem := setAside(opts, now)
-	report := skim.Run(skim.Options{Paths: opts.paths, Copy: c, Aside: aside, Today: now})
+	report := skim.Run(skim.Options{Paths: opts.paths, Copy: c, Aside: aside, Today: now, Deep: opts.deep, Machine: machine.Current(runtime.GOOS)})
 	if asideProblem != "" {
 		report.NotChecked = append(report.NotChecked, asideProblem)
 	}

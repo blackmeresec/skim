@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+npm i -g vercel@33.0.1

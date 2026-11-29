@@ -45,9 +45,11 @@ func pad(s string, width int) string {
 
 func Text(w io.Writer, r Report) error {
 	p := &printer{w: w}
-	switch len(r.Lockfiles) {
-	case 0:
-	case 1:
+	switch {
+	case isDeep(r):
+		deepText(p, r.Lockfiles)
+	case len(r.Lockfiles) == 0:
+	case len(r.Lockfiles) == 1:
 		one(p, r.Lockfiles[0])
 	default:
 		many(p, r.Lockfiles)
@@ -151,6 +153,12 @@ func gaps(p *printer, l Lockfile) {
 	if l.NotRegistry > 0 {
 		p.row("  not checked", fmt.Sprintf("%d not from a registry", l.NotRegistry))
 	}
+	if l.Unread > 0 {
+		p.row("  not checked", fmt.Sprintf("%d whose name and version could not be read", l.Unread))
+	}
+	if n := len(l.LeftOver); n > 0 && len(l.Findings) == 0 {
+		p.row("  left over", fmt.Sprintf("%s that %s no longer names, still installed", count(n, "package"), l.LeftOverOf))
+	}
 }
 
 func findings(p *printer, l Lockfile) {
@@ -171,6 +179,7 @@ func findings(p *printer, l Lockfile) {
 		if f.Package.From == lockfile.OtherRegistry {
 			p.row("  from", f.Package.Registry+", not the public registry")
 		}
+		where(p, l, f.Package)
 		if entry, ok := l.Expired[shown]; ok {
 			p.row("  set aside", "until "+entry.Until+", which has passed")
 		}

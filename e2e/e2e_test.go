@@ -421,6 +421,71 @@ func TestHostileProjects(t *testing.T) {
 	}
 }
 
+func TestDeep(t *testing.T) {
+	index := copyFile(t, theCopy(t, 10, testKey))
+	dir := project(t, map[string]string{
+		"node_modules/node-ipc/package.json": `={"name":"node-ipc","version":"10.1.1"}`,
+		"Dockerfile":                         "=FROM python:3.13\nRUN pip install mistralai==2.4.6\n",
+	})
+	home := t.TempDir()
+	entry, err := json.Marshal(map[string]any{
+		"key":  "make-fetch-happen:request-cache:https://registry.npmjs.org/node-ipc/-/node-ipc-10.1.1.tgz",
+		"time": time.Date(2022, 3, 16, 10, 0, 0, 0, time.UTC).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := filepath.Join(home, ".npm", "_cacache", "index-v5", "aa", "bb")
+	if err := os.MkdirAll(bucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bucket, "cc"), append(append([]byte("0000\t"), entry...), '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := skim(t, dir, home, nil, "--deep", "--index", index)
+	for _, want := range []string{
+		"In this project",
+		"On this machine",
+		"~/.npm (npm's cache)",
+		"  installed at            node_modules/node-ipc",
+		"  named at                Dockerfile:2",
+		"  downloaded              2022-03-16, into npm's cache",
+	} {
+		if !strings.Contains(got.stdout, want) {
+			t.Errorf("no %q in\n%s", want, got.stdout)
+		}
+	}
+	if got.code != 1 {
+		t.Errorf("exit %d, want 1\n%s\n%s", got.code, got.stdout, got.stderr)
+	}
+
+	asJSON := skim(t, dir, home, nil, "--deep", "--json", "--index", index)
+	var report struct {
+		Compromised []struct{ Name, Kind, Where string } `json:"compromised"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &report); err != nil {
+		t.Fatalf("%v\n%s", err, asJSON.stdout)
+	}
+	kinds := map[string]bool{}
+	for _, f := range report.Compromised {
+		kinds[f.Kind+" "+f.Name+" "+f.Where] = true
+	}
+	for _, want := range []string{"installed node-ipc node_modules/node-ipc", "source mistralai Dockerfile:2", "cache node-ipc downloaded 2022-03-16"} {
+		if !kinds[want] {
+			t.Errorf("no %q in the JSON: %v", want, kinds)
+		}
+	}
+
+	if plain := skim(t, dir, home, nil, "--index", index); plain.code != 2 {
+		t.Errorf("without --deep: exit %d\n%s", plain.code, plain.stdout)
+	}
+
+	if hook := skim(t, dir, home, nil, "--deep", "--hook", "--index", index); hook.code != 2 || !strings.Contains(hook.stderr, "--deep reads the whole machine") {
+		t.Errorf("--deep --hook: exit %d\n%s", hook.code, hook.stderr)
+	}
+}
+
 func TestSetAsideAndTheHook(t *testing.T) {
 	index := copyFile(t, theCopy(t, 10, testKey))
 	until := time.Now().UTC().Add(60 * 24 * time.Hour).Format("2006-01-02")

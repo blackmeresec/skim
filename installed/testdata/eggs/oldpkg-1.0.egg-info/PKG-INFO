@@ -1,0 +1,7 @@
+Metadata-Version: 1.1
+Name: oldpkg
+Version: 1.0
+Summary: written by hand in the format of an egg-info folder
+
+The body after the empty line is not read.
+Version: 9.9.9

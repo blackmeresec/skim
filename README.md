@@ -68,7 +68,7 @@ It makes two kinds of request, and neither carries anything from your project:
 - **the Index**, at most once an hour: a `GET` of the Index file, with `User-Agent: blackmere/<version>` and, when it already has a copy, that copy's `ETag`, so the server can answer "not modified". With `--index FILE` it makes no request at all;
 - **the newest version of Skim**, at most once a day: a `GET` of `https://skim.blackmere.dev/releases/latest.txt`, with the same `User-Agent`. Only when that names a newer release does it download that release.
 
-No lockfile, package name, path, or anything else from your project is in any of them. You don't have to take our word for it: the only code in Skim that touches the network is [`indexsource`](indexsource/indexsource.go) and [`update`](update/update.go).
+No lockfile, package name, path, or anything else from your project is in any of them. You don't have to take our word for it: the only code in Skim that touches the network is [`indexsource`](indexsource/indexsource.go) and [`update`](update/update.go). `--deep` reads more of your machine, and sends nothing more: it makes the same requests as any other run.
 
 ## Supported lockfiles
 
@@ -80,6 +80,45 @@ No lockfile, package name, path, or anything else from your project is in any of
 | pip | `requirements.txt` | pinned requirements (`==`, `===`) |
 
 Run in a folder, Skim finds every lockfile beneath it. It never follows symbolic links.
+
+## Deeper: `--deep`
+
+Not everything a project runs is in a lockfile. Some code imports straight from a CDN or from `npm:`, a Python script carries its dependencies in a comment block, and a Dockerfile runs `pip install`. A package the lockfile moved off can still be installed, and a compromised version you removed months ago is still in your package manager's cache. `blackmere skim --deep` reads all of it, on your machine:
+
+- **What is installed**, which is what an `import` actually loads: every `node_modules` (npm, pnpm, Yarn, bun) and Python environment in the project, and the machine's shared ones (global npm, npx, the system's and your Python, pyenv, conda, pipx and uv tools). A package installed but no longer in the lockfile beside it is marked as left over.
+- **What the source names**: `npm:` imports, CDN addresses (esm.sh, jsDelivr, unpkg, Skypack, jspm), PEP 723 script blocks, and install commands (`pip install`, `uvx`, `npm install`, `npx` and the rest) in scripts, Dockerfiles, Makefiles, CI files, `package.json` scripts and notebooks. An exact version is checked; one without a version is counted, because it fetches whatever is newest.
+- **What this machine downloaded**: the caches of npm, Yarn, pnpm, bun, Deno, pip and uv. A compromised version there was downloaded on this machine, even if every project has moved off it. npm's cache keeps the date, and Skim shows it.
+
+```
+$ blackmere skim --deep
+In this project
+  node_modules          ✗ 1 compromised (8 packages)
+  Dockerfile            ✗ 1 compromised (3 of 4 checked)
+
+On this machine
+  ~/.npm (npm's cache)  ✗ 1 compromised (5 packages)
+
+node_modules
+✗ node-ipc@10.1.1         compromised
+  move to                 10.1.3
+  installed at            node_modules/node-ipc
+
+Dockerfile
+  not checked             1 with no exact version
+✗ ctx==0.1.2              compromised
+  move to                 the record names no version
+  named at                Dockerfile:3
+
+~/.npm (npm's cache)
+✗ node-ipc@10.1.1         compromised
+  move to                 10.1.3
+  downloaded              2022-03-16, into npm's cache
+  if it was installed     its code may have run on this machine
+
+3 compromised. Exit code 1.
+```
+
+It never runs a package, and reads only names and versions: a manifest, an index line, the metadata inside an archive.
 
 ## Building
 
@@ -109,6 +148,7 @@ blackmere skim [options] [path ...]
 | `--no-set-aside` | Ignore any set-aside file |
 | `--hook` | Print only what should stop a commit |
 | `--install-hook` | Install a git pre-commit hook that runs `blackmere skim --hook` |
+| `--deep` | Also read what is installed, what the source names, and this machine's package caches |
 
 ### Exit codes
 
