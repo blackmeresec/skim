@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$HERE"
+VERSION=0.0.0-test
+BASE=http://server:8080
+
+image() {
+  docker image inspect --format '{{index .RepoDigests 0}}' "$1" 2> /dev/null ||
+    { echo "release-test: the image $1 is not on this host, and nothing is pulled" >&2; exit 1; }
+}
+NODE=$(image node:22)
+ALPINE=$(image alpine:3.22)
+CADDY=$(image caddy:2.10-alpine)
+
+scratch=$(mktemp -d /var/tmp/skim-release-test.XXXXXX)
+chmod 755 "$scratch"
+net=skim-release-test-${scratch##*.}
+server=skim-release-server-${scratch##*.}
+cleanup() {
+  if docker container inspect "$server" > /dev/null 2>&1; then
+    docker rm -f "$server" > /dev/null || echo "release-test: the server $server could not be removed" >&2
+  fi
+  if docker network inspect "$net" > /dev/null 2>&1; then
+    docker network rm "$net" > /dev/null || echo "release-test: the network $net could not be removed" >&2
+  fi
+  rm -rf "$scratch" || echo "release-test: $scratch could not be removed" >&2
+}
+trap cleanup EXIT
+
+failed=0
+gate() { printf '\n== %s\n' "$1"; }
+check() {
+  local what=$1
+  shift
+  if "$@"; then echo "  held: $what"; else echo "  DID NOT HOLD: $what"; failed=1; fi
+}
+says() { grep -qF -- "$2" <<< "$1"; }
+line_is() { grep -qxF -- "$2" <<< "$1"; }
+not_line() { ! grep -qxF -- "$2" <<< "$1"; }
+nothing_installed() { ! grep -q '^installed=' <<< "$1"; }
+refuses() {
+  local why=$1 said
+  shift
+  if said=$(cd "$tree" && scripts/release "$@" 2>&1); then
+    echo "    | $said"
+    return 1
+  fi
+  says "$said" "$why"
+}
+
+tree=$scratch/tree
+mkdir "$tree"
+git ls-files -z --cached --others --exclude-standard |
+  while IFS= read -r -d '' f; do if [ -e "$f" ]; then printf '%s\0' "$f"; fi; done |
+  tar --null -T - -cf - | tar -C "$tree" -xf -
+chmod -R a+rX "$tree"
+git_tree() { git -C "$tree" -c user.name=release-test -c user.email=release-test@blackmere.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+git_tree init -q
+git_tree add -A
+git_tree commit -q -m "the tree as it is, VERSION 0.0.0-dev"
+
+(cd "$tree" && scripts/in-container --out -- go run ./cmd/blackmere-release keygen --out /out/key > /dev/null)
+key=$tree/dist/key/release-key.pem
+pub=$tree/dist/key/release-key.pub.pem
+
+gate "0. scripts/release refuses what is no release"
+nokey=$scratch/not-a-key.pem
+printf 'not a key\n' > "$nokey"
+check "no --pub" refuses "There is no default key" --base-url https://example.invalid
+check "no --base-url" refuses "There is no default address" --pub "$pub"
+check "a key that is not one" refuses "is not a public key" --pub "$nokey" --base-url https://example.invalid
+check "an http:// address without --allow-http" refuses "https:// only" --pub "$pub" --base-url "$BASE"
+check "VERSION 0.0.0-dev" refuses "VERSION is 0.0.0-dev" --pub "$pub" --base-url https://example.invalid
+printf '%s\n' "$VERSION" > "$tree/VERSION"
+git_tree commit -q -am "VERSION $VERSION, and no notes"
+check "no notes for the version" refuses "docs/releases/$VERSION.md is not there" --pub "$pub" --base-url https://example.invalid
+printf 'A release made by scripts/release-test, and thrown away.\n' > "$tree/docs/releases/$VERSION.md"
+git_tree add -A
+git_tree commit -q -m "notes for $VERSION"
+touch "$tree/stray"
+check "a file git does not know" refuses "a release is a commit" --pub "$pub" --base-url https://example.invalid
+rm "$tree/stray"
+commit=$(git -C "$tree" rev-parse HEAD)
+case $(uname -m) in
+  x86_64) program=blackmere-linux-amd64 ;;
+  aarch64) program=blackmere-linux-arm64 ;;
+  *) echo "release-test: this host's chip ($(uname -m)) has no program in a release" >&2; exit 1 ;;
+esac
+
+gate "1. the folder made twice from the same commit is the same, byte for byte"
+(cd "$tree" && scripts/release --pub "$pub" --base-url "$BASE" --allow-http --out "$scratch/first") > /dev/null
+(cd "$tree" && scripts/release --pub "$pub" --base-url "$BASE" --allow-http) > /dev/null
+rel=$tree/dist/release/$VERSION
+echo "  $(cd "$rel" && echo *)"
+check "every file of the two folders is the same" diff -r "$scratch/first" "$rel"
+check "SHA256SUMS names the six programs, install.sh and RELEASE.md" test "$(wc -l < "$rel/SHA256SUMS")" -eq 8
+check "scripts/release made no signature" test ! -e "$rel/SHA256SUMS.sig"
+check "RELEASE.md says the commit" grep -qF "$commit" "$rel/RELEASE.md"
+check "RELEASE.md says what changed" grep -qF "A release made by scripts/release-test" "$rel/RELEASE.md"
+check "install.sh carries the version" grep -qF "version='$VERSION'" "$rel/install.sh"
+check "install.sh carries the address" grep -qF "base='$BASE'" "$rel/install.sh"
+check "install.sh carries the key" grep -qF -- "$(sed -n 2p "$pub")" "$rel/install.sh"
+
+gate "2. one signature, made our way or with openssl"
+inbuild() { (cd "$tree" && scripts/in-container --out -- go run ./cmd/blackmere-release "$@"); }
+node_openssl() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1000:1000 \
+    -v "$rel:/release:ro" -v "$key:/key.pem:ro" -v "$pub:/pub.pem:ro" --entrypoint openssl "$NODE" "$@"
+}
+check "blackmere-release sign" inbuild sign --key /out/key/release-key.pem "/out/release/$VERSION"
+check "blackmere-release verify holds what it signed" inbuild verify --pub /out/key/release-key.pub.pem "/out/release/$VERSION"
+check "openssl dgst -sha256 -verify (node:22) holds blackmere-release's signature" \
+  node_openssl dgst -sha256 -verify /pub.pem -signature /release/SHA256SUMS.sig /release/SHA256SUMS
+cp -R "$rel" "$tree/dist/release-openssl"
+node_openssl dgst -sha256 -sign /key.pem /release/SHA256SUMS > "$tree/dist/release-openssl/SHA256SUMS.sig"
+check "the signatures are not the same bytes (ECDSA's are not), and both are signatures" \
+  sh -c '! cmp -s "$1" "$2"' sh "$rel/SHA256SUMS.sig" "$tree/dist/release-openssl/SHA256SUMS.sig"
+check "blackmere-release verify holds the signature openssl dgst -sha256 -sign (node:22) made with the same key" \
+  inbuild verify --pub /out/key/release-key.pub.pem /out/release-openssl
+
+www=$scratch/www
+mkdir "$www"
+serve() {
+  find "$www" -mindepth 1 -delete
+  cp -R "$rel/." "$www/"
+  chmod -R a+rX "$www"
+}
+serve
+docker network create --internal "$net" > /dev/null
+docker run -d --rm --name "$server" --network "$net" --network-alias server \
+  --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true --user 65534:65534 \
+  --tmpfs /tmp -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_DATA_HOME=/tmp -v "$www:/srv:ro" \
+  "$CADDY" caddy file-server --root /srv --listen :8080 > /dev/null
+for _ in $(seq 50); do
+  if docker logs "$server" 2>&1 | grep -q 'Caddy serving static files'; then break; fi
+  sleep 0.2
+done
+docker logs "$server" 2>&1 | grep -q 'Caddy serving static files' || { echo "release-test: the server did not start" >&2; docker logs "$server" >&2; exit 1; }
+
+machine() {
+  docker run --rm --network "$net" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user "$2:$2" --tmpfs "/tmp:exec,mode=1777" -e HOME=/tmp/home --entrypoint sh "$1" -c '
+      mkdir -p "$HOME"
+      ( '"$3"' ) > /tmp/said 2>&1
+      code=$?
+      sed "s/^/    | /" /tmp/said
+      echo "exit=$code"
+      for f in "$HOME/.local/bin/"* "$HOME/.local/bin/".*; do
+        case $f in */. | */..) continue ;; esac
+        if [ -e "$f" ]; then echo "installed=${f##*/}"; fi
+      done
+      if [ -x "$HOME/.local/bin/blackmere" ]; then
+        echo "version=$("$HOME/.local/bin/blackmere" version)"
+        echo "sha256=$(sha256sum "$HOME/.local/bin/blackmere" | cut -d" " -f1)"
+      fi
+    '
+}
+installs() {
+  local said=$1 want
+  want=$(awk -v f="$program" '$2 == f { print $1 }' "$rel/SHA256SUMS")
+  echo "$said"
+  check "it ends with 0" line_is "$said" "exit=0"
+  check "the installed program says the test version and the commit" line_is "$said" "version=blackmere $VERSION (${commit:0:12})"
+  check "the installed program's SHA-256 is its line in SHA256SUMS" line_is "$said" "sha256=$want"
+  check "it is the one file in the install folder" test "$(grep -c '^installed=' <<< "$said")" -eq 1
+}
+refused() {
+  local said=$1 why=$2
+  echo "$said"
+  check "it ends with other than 0" not_line "$said" "exit=0"
+  check "it says: $why" says "$said" "$why"
+  check "it says nothing was installed" says "$said" "Nothing was installed."
+  check "no file is in the install folder" nothing_installed "$said"
+}
+curl_line="curl -fsSL $BASE/install.sh | sh"
+wget_line="wget -qO- $BASE/install.sh | sh"
+
+gate "3. the install line, on a clean machine (node:22, uid 1000, an empty home)"
+installs "$(machine "$NODE" 1000 "$curl_line")"
+
+gate "4. the same, with no curl on the machine (wget only)"
+installs "$(machine "$NODE" 1000 '
+  mkdir /tmp/bin
+  for f in /usr/local/bin/* /usr/bin/* /bin/* /usr/sbin/* /sbin/*; do
+    n=${f##*/}
+    if [ "$n" != curl ] && [ ! -e "/tmp/bin/$n" ]; then ln -s "$f" "/tmp/bin/$n"; fi
+  done
+  PATH=/tmp/bin; export PATH
+  if command -v curl > /dev/null; then echo "curl is still there"; exit 9; fi
+  '"$wget_line")"
+
+flip() {
+  local byte
+  byte=$(od -An -tu1 -j "$2" -N1 "$1" | tr -d ' ')
+  printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
+
+gate "5. one byte of the program changed on the server"
+serve
+flip "$www/$program" 4096
+check "the program on the server is not the one released" sh -c '! cmp -s "$1" "$2"' sh "$www/$program" "$rel/$program"
+refused "$(machine "$NODE" 1000 "$curl_line")" "$program does not match its line in SHA256SUMS"
+
+gate "6. the program changed, and SHA256SUMS changed to match it"
+serve
+flip "$www/$program" 4096
+old=$(awk -v f="$program" '$2 == f { print $1 }' "$www/SHA256SUMS")
+new=$(sha256sum "$www/$program" | cut -d' ' -f1)
+sed -i "s/^$old  $program\$/$new  $program/" "$www/SHA256SUMS"
+check "SHA256SUMS on the server matches the changed program" grep -qx "$new  $program" "$www/SHA256SUMS"
+refused "$(machine "$NODE" 1000 "$curl_line")" "the signature on SHA256SUMS does not hold"
+
+gate "7. no signature; a signature by another key"
+serve
+rm "$www/SHA256SUMS.sig"
+refused "$(machine "$NODE" 1000 "$curl_line")" "SHA256SUMS.sig could not be downloaded"
+serve
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1000:1000 \
+  --tmpfs /tmp -v "$www:/release:ro" --entrypoint sh "$NODE" -c \
+  'openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out /tmp/other.pem 2> /dev/null && openssl dgst -sha256 -sign /tmp/other.pem /release/SHA256SUMS' \
+  > "$scratch/other.sig"
+cp "$scratch/other.sig" "$www/SHA256SUMS.sig"
+chmod 644 "$www/SHA256SUMS.sig"
+refused "$(machine "$NODE" 1000 "$curl_line")" "the signature on SHA256SUMS does not hold"
+
+gate "8. a machine with no openssl (alpine, busybox wget, uid 65534)"
+serve
+refused "$(machine "$ALPINE" 65534 "$wget_line")" "openssl is needed to check the signature"
+
+gate "9. a system, or a chip, it has no program for (uname stood in for, first on PATH)"
+fake() {
+  echo "mkdir -p /tmp/fake; printf '#!/bin/sh\\ncase \"\$1\" in -s) echo $1 ;; -m) echo $2 ;; esac\\n' > /tmp/fake/uname; chmod 755 /tmp/fake/uname; PATH=/tmp/fake:\$PATH; export PATH; $curl_line"
+}
+refused "$(machine "$NODE" 1000 "$(fake SunOS x86_64)")" "no program for this system (SunOS)"
+refused "$(machine "$NODE" 1000 "$(fake Linux riscv64)")" "no program for this chip (riscv64)"
+
+gate "10. install.sh reads as a shell script under dash and busybox ash, and has nothing it should not"
+syntax() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 65534:65534 \
+    -v "$rel/install.sh:/install.sh:ro" --entrypoint sh "$1" -c 'sh -n /install.sh && echo "/bin/sh is $(readlink -f /bin/sh)"'
+}
+said=$(syntax "$NODE") && echo "  $said" && check "sh -n, node:22" says "$said" "dash" || check "sh -n, node:22" false
+said=$(syntax "$ALPINE") && echo "  $said" && check "sh -n, alpine" says "$said" "busybox" || check "sh -n, alpine" false
+forbidden() { ! grep -nE 'sudo|eval|curl[^|]*\|[[:space:]]*(ba)?sh' "$1"; }
+check "no sudo, no eval, and no curl piped to a shell in it" forbidden "$rel/install.sh"
+
+if [ "$failed" -ne 0 ]; then
+  printf '\nsome case did not hold\n'
+  exit 1
+fi
+printf '\nevery case held\n'

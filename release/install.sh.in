@@ -1,0 +1,115 @@
+#!/bin/sh
+blackmere_install() {
+	set -eu
+
+	version='@VERSION@'
+	base='@BASE_URL@'
+	allow_http='@ALLOW_HTTP@'
+	scratch=''
+	staged=''
+
+	say() {
+		printf 'blackmere install: %s\n' "$1" >&2
+	}
+	refuse() {
+		say "$1"
+		say "Nothing was installed."
+		exit 1
+	}
+
+	system=$(uname -s)
+	chip=$(uname -m)
+	case $system in
+	Linux) os=linux ;;
+	Darwin) os=darwin ;;
+	*) refuse "this release has no program for this system ($system). Its files are listed in $base/RELEASE.md, to download and check by hand." ;;
+	esac
+	case $chip in
+	x86_64 | amd64) arch=amd64 ;;
+	aarch64 | arm64) arch=arm64 ;;
+	*) refuse "this release has no program for this chip ($chip). Its files are listed in $base/RELEASE.md, to download and check by hand." ;;
+	esac
+	program=blackmere-$os-$arch
+
+	if [ -n "${BLACKMERE_INSTALL_DIR:-}" ]; then
+		dir=$BLACKMERE_INSTALL_DIR
+	elif [ -n "${HOME:-}" ]; then
+		dir=$HOME/.local/bin
+	else
+		refuse "there is no HOME to install into: set BLACKMERE_INSTALL_DIR to a folder of yours."
+	fi
+
+	command -v openssl >/dev/null 2>&1 ||
+		refuse "openssl is needed to check the signature on SHA256SUMS, and it is not on this machine. Install it, or check by hand as $base/RELEASE.md says."
+	if command -v curl >/dev/null 2>&1; then
+		fetcher=curl
+	elif command -v wget >/dev/null 2>&1; then
+		fetcher=wget
+	else
+		refuse "neither curl nor wget is on this machine, to download with."
+	fi
+	case $base in
+	https://*) ;;
+	http://*) [ "$allow_http" = yes ] || refuse "$base is not an https:// address." ;;
+	*) refuse "$base is not an https:// address." ;;
+	esac
+
+	scratch=$(mktemp -d "${TMPDIR:-/tmp}/blackmere-install.XXXXXX") ||
+		refuse "a scratch folder could not be made."
+	trap 'rm -rf "$scratch"; if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
+	trap 'exit 1' HUP INT TERM
+	for file in "$program" SHA256SUMS SHA256SUMS.sig; do
+		if [ "$fetcher" = curl ]; then
+			if [ "$allow_http" = yes ]; then
+				curl -fsSL -o "$scratch/$file" "$base/$file" ||
+					refuse "$file could not be downloaded from $base."
+			else
+				curl -fsSL --proto '=https' --proto-redir '=https' -o "$scratch/$file" "$base/$file" ||
+					refuse "$file could not be downloaded from $base."
+			fi
+		else
+			wget -q -O "$scratch/$file" "$base/$file" ||
+				refuse "$file could not be downloaded from $base."
+		fi
+	done
+
+	cat >"$scratch/release.pub.pem" <<'KEY'
+@PUBLIC_KEY@
+KEY
+	openssl dgst -sha256 -verify "$scratch/release.pub.pem" -signature "$scratch/SHA256SUMS.sig" "$scratch/SHA256SUMS" >/dev/null 2>&1 ||
+		refuse "the signature on SHA256SUMS does not hold under this release's key: what was downloaded is not what was released."
+
+	want=$(awk -v name="$program" '$2 == name { print $1 }' "$scratch/SHA256SUMS")
+	case $want in
+	'' | *[!0-9a-f]*) refuse "SHA256SUMS has no single line for $program." ;;
+	esac
+	[ ${#want} -eq 64 ] || refuse "SHA256SUMS has no single line for $program."
+	sha256() {
+		out=$(openssl dgst -sha256 "$1") || return 1
+		printf '%s\n' "${out##*= }"
+	}
+	got=$(sha256 "$scratch/$program") || refuse "the SHA-256 of $program could not be worked out."
+	[ "$got" = "$want" ] ||
+		refuse "$program does not match its line in SHA256SUMS: the download is broken, or not what was released."
+
+	mkdir -p "$dir" || refuse "$dir could not be made."
+	staged=$dir/.blackmere-install.$$
+	cp "$scratch/$program" "$staged" || refuse "$program could not be written into $dir."
+	chmod 755 "$staged" || refuse "$program could not be made runnable in $dir."
+	got=$(sha256 "$staged") || refuse "the SHA-256 of $program could not be worked out in $dir."
+	[ "$got" = "$want" ] || refuse "$program changed while it was written into $dir."
+	mv -f "$staged" "$dir/blackmere" || refuse "$program could not be put in place in $dir."
+	staged=''
+
+	if ! line=$("$dir/blackmere" version 2>&1); then
+		say "blackmere $version was installed in $dir, and it did not run: $line"
+		exit 1
+	fi
+	printf 'Installed %s: %s\n' "$dir/blackmere" "$line"
+	case ":${PATH:-}:" in
+	*":$dir:"*) ;;
+	*) printf '%s is not on your PATH: add it there, or run %s.\n' "$dir" "$dir/blackmere" ;;
+	esac
+}
+
+blackmere_install "$@"

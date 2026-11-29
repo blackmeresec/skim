@@ -1,0 +1,29 @@
+lockfileVersion: 5.4
+
+specifiers:
+  chalk: 5.6.2
+  is-number: github:jonschlinkert/is-number#98e8ff1da1a89f93d1397a24d7413ed15421c139
+  ms: https://registry.npmjs.org/ms/-/ms-2.1.2.tgz
+
+dependencies:
+  chalk: 5.6.2
+  is-number: github.com/jonschlinkert/is-number/98e8ff1da1a89f93d1397a24d7413ed15421c139
+  ms: 2.1.2
+
+packages:
+
+  /chalk/5.6.2:
+    resolution: {integrity: sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==}
+    engines: {node: ^12.17.0 || ^14.13 || >=16.0.0}
+    dev: false
+
+  /ms/2.1.2:
+    resolution: {integrity: sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==}
+    dev: false
+
+  github.com/jonschlinkert/is-number/98e8ff1da1a89f93d1397a24d7413ed15421c139:
+    resolution: {tarball: https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139}
+    name: is-number
+    version: 7.0.0
+    engines: {node: '>=0.12.0'}
+    dev: false

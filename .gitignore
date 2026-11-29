@@ -1,0 +1,2 @@
+# What a build writes out. Everything else a build or a test makes stays in its container.
+/dist/

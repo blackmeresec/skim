@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$HERE"
+refuse() { echo "release: $1" >&2; exit 1; }
+usage() {
+  cat >&2 <<'USAGE'
+Usage: scripts/release --pub PUBFILE --base-url URL [--out DIR] [--allow-http]
+
+  --pub PUBFILE   public half of the release key (PEM)
+  --base-url URL  where the release will be served from (https only)
+  --out DIR       output folder (default dist/release/<version>); must not exist
+  --allow-http    allow an http:// base URL (tests only)
+USAGE
+  exit 2
+}
+
+pub= base= out= allow_http=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pub) [ $# -ge 2 ] || usage; pub=$2; shift 2 ;;
+    --base-url) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
+    --allow-http) allow_http=--allow-http; shift ;;
+    --help|-h) usage ;;
+    *) echo "release: there is no option $1" >&2; usage ;;
+  esac
+done
+
+[ -n "$pub" ] || refuse "--pub is needed: the public half of the release key. There is no default key."
+[ -n "$base" ] || refuse "--base-url is needed: where the release will be served from. There is no default address."
+[ -f "$pub" ] && [ -r "$pub" ] || refuse "--pub $pub is not a file that can be read."
+[ "$(wc -c < "$pub")" -le 4096 ] || refuse "--pub $pub is larger than a public key."
+grep -qx -- '-----BEGIN PUBLIC KEY-----' "$pub" || refuse "--pub $pub is not a public key in PEM (-----BEGIN PUBLIC KEY-----)."
+case "$base" in
+  https://*) ;;
+  http://*) [ -n "$allow_http" ] || refuse "--base-url $base is http://: a release is fetched over https:// only (--allow-http is for tests)." ;;
+  *) refuse "--base-url $base is not an https:// address." ;;
+esac
+
+[ -z "$(git status --porcelain)" ] || refuse "the working tree has changes, or files git does not know: a release is a commit. Commit them or put them aside first."
+version=$(tr -d '[:space:]' < VERSION)
+[ "$version" != 0.0.0-dev ] || refuse "VERSION is 0.0.0-dev, which is no release: set it to the release's version, and commit it."
+[[ $version =~ ^[0-9]+(\.[0-9]+)*(-[A-Za-z0-9]+)?$ ]] || refuse "VERSION ($version) is not digits and dots with an optional -word after."
+notes=docs/releases/$version.md
+[ -f "$notes" ] && grep -q '[^[:space:]]' "$notes" || refuse "$notes is not there, or says nothing: a release says what changed (docs/releases/README.md)."
+
+made=dist/release/$version
+[ ! -e "$made" ] || refuse "$made is there already: remove it first, a release folder is made from nothing."
+if [ -n "$out" ]; then
+  [ ! -e "$out" ] || refuse "--out $out is there already: a release folder is made from nothing."
+  [ -d "$(dirname "$out")" ] || refuse "--out $out: the folder it would go in is not there."
+fi
+
+scripts/in-container --out -- sh -c '
+  set -eu
+  printf "%s\n" "$1" > /tmp/release.pub.pem
+  scripts/build /tmp/build > /dev/null
+  go run ./cmd/blackmere-release assemble --programs /tmp/build --pub /tmp/release.pub.pem \
+    --base-url "$2" --version "$3" --commit "$SKIM_COMMIT" --notes "docs/releases/$3.md" \
+    --image "$4" --out "/out/release/$3" $5
+' sh "$(cat "$pub")" "$base" "$version" "$(tr -d '[:space:]' < scripts/go-image)" "$allow_http"
+
+dir=$made
+here="here, in the build container (the key file mode 0600 and readable by uid 1000, the
+  container's user):
+    scripts/in-container --out --mount KEY:/release-key.pem -- \\
+      go run ./cmd/blackmere-release sign --key /release-key.pem /out/release/$version"
+if [ -n "$out" ]; then
+  mv "$made" "$out"
+  dir=$out
+  here="here, in the build container, once the folder is back at $made (the container
+  writes under dist/ only)."
+fi
+
+cat <<EOF
+
+Made, not signed: $dir
+
+$(sed 's/^/  /' "$dir/SHA256SUMS")
+
+Sign it with the release key, one of two ways. On the machine that holds the key, with
+SHA256SUMS copied there:
+    openssl dgst -sha256 -sign KEY -out SHA256SUMS.sig SHA256SUMS
+  and SHA256SUMS.sig brought back into $dir. Or $here
+
+Then check it, as anyone can:
+  scripts/in-container --mount $(realpath "$dir"):/release --mount $(realpath "$pub"):/release.pub.pem -- \\
+    go run ./cmd/blackmere-release verify --pub /release.pub.pem /release
+EOF

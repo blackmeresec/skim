@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$HERE"
+run() { scripts/in-container "$@"; }
+gate() { printf '\n== %s\n' "$1"; }
+FUZZTIME=${FUZZTIME:-15s}
+
+gate "1. format"
+unformatted=$(run -- gofmt -l .)
+[ -z "$unformatted" ] || { echo "not formatted:"; echo "$unformatted"; exit 1; }
+echo "ok"
+
+gate "2. vet"
+run -- go vet ./...
+run -- env GOOS=js GOARCH=wasm go vet ./...
+echo "ok"
+
+gate "3. tests"
+run -- go test -count=1 ./...
+
+gate "4. packages"
+if grep -qE '^\s*(require|replace)\b' go.mod; then echo "go.mod names another module:"; grep -nE '^\s*(require|replace)\b' go.mod; exit 1; fi
+listed=$(run -- go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./...)
+listed+=$'\n'$(run -- env GOOS=js GOARCH=wasm go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./...)
+foreign=$(echo "$listed" | grep -v -e '^blackmere\.dev/skim' -e '^$' || true)
+[ -z "$foreign" ] || { echo "a package that is neither Go's nor ours:"; echo "$foreign"; exit 1; }
+echo "ok: Go's own library and this module, nothing else"
+
+gate "5. fuzzing ($FUZZTIME each)"
+targets=$(run -- sh -c 'for p in $(go list ./...); do for f in $(go test -list "^Fuzz" "$p" | grep "^Fuzz" || true); do echo "$p $f"; done; done')
+if [ -z "$targets" ]; then
+  echo "no fuzz targets yet"
+else
+  while read -r pkg fn; do
+    echo "-- $pkg $fn"
+    run -- sh -c "go test -run '^\$' -fuzz '^$fn\$' -fuzztime $FUZZTIME '$pkg' || { echo; echo 'FAILING INPUT:'; find . -path '*/testdata/fuzz/*' -newer go.mod -type f -exec sh -c 'echo \"\$1\"; cat \"\$1\"' _ {} \\; ; exit 1; }"
+  done <<< "$targets"
+fi
+
+gate "6. same bytes"
+first=$(run --fresh -- sh -c 'scripts/build /tmp/a > /dev/null && cat /tmp/a/SHA256SUMS')
+second=$(run --fresh -- sh -c 'scripts/build /tmp/b > /dev/null && cat /tmp/b/SHA256SUMS')
+if [ "$first" != "$second" ] || [ -z "$first" ]; then
+  echo "two builds of the same source differ:"; diff <(echo "$first") <(echo "$second") || true; exit 1
+fi
+echo "$first" | awk '{print "  " substr($1, 1, 16) "  " $2}'
+echo "ok: $(echo "$first" | wc -l) files, each built twice from nothing, identical"
+
+gate "7. Go is current"
+ours=$(sed -E 's/^golang:([0-9.]+).*/\1/' scripts/go-image)
+theirs=$(curl -fsS -m 20 'https://go.dev/VERSION?m=text' | head -n 1 | sed 's/^go//') || { echo "go.dev did not answer: NOT CHECKED, and that is not a pass"; exit 1; }
+[ "$ours" = "$theirs" ] || { echo "the image has Go $ours and Go's current release is $theirs: take the new image (scripts/go-image), then run the gates again"; exit 1; }
+echo "ok: Go $ours"
+
+printf '\nall seven gates passed\n'

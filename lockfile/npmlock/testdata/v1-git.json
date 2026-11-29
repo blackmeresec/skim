@@ -1,0 +1,21 @@
+{
+  "name": "w",
+  "version": "1.0.0",
+  "lockfileVersion": 1,
+  "requires": true,
+  "dependencies": {
+    "is-number": {
+      "version": "6.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-6.0.0.tgz",
+      "integrity": "sha512-Wu1VHeILBK8KAWJUAiSZQX94GmOE45Rg6/538fKwiloUu21KncEkYGPqob2oSZ5mUT73vLGrHQjKw3KMPwfDzg=="
+    },
+    "is-odd": {
+      "version": "git+ssh://git@github.com/jonschlinkert/is-odd.git#a80ee0d831a8ee69f1fad5b4673491847975eb26",
+      "integrity": "sha512-4kyF6hdWEAgJm8dLQJ1GHfua7YupQcUAvWEE1hB8ar0WMIxvEpBodv4enFG68Ju8d9nvwwsLF2sewUcSqcsrLQ==",
+      "from": "is-odd@github:jonschlinkert/is-odd#a80ee0d831a8ee69f1fad5b4673491847975eb26",
+      "requires": {
+        "is-number": "^6.0.0"
+      }
+    }
+  }
+}

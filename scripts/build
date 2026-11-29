@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+out=${1:-/out}
+mkdir -p "$out"
+version=${SKIM_VERSION:?run through scripts/in-container}
+commit=${SKIM_COMMIT:?run through scripts/in-container}
+
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+  os=${target%/*}
+  arch=${target#*/}
+  name=blackmere-$os-$arch
+  [ "$os" = windows ] && name=$name.exe
+  GOOS=$os GOARCH=$arch go build -buildvcs=false \
+    -ldflags "-s -w -buildid= -X main.version=$version -X main.commit=$commit" \
+    -o "$out/$name" ./cmd/blackmere
+done
+
+mkdir -p "$out/web"
+GOOS=js GOARCH=wasm go build -buildvcs=false \
+  -ldflags "-s -w -buildid= -X main.version=$version -X main.commit=$commit" \
+  -o "$out/web/skim.wasm" ./cmd/skim-web
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/web/wasm_exec.js"
+
+cd "$out"
+sha256sum blackmere-* web/skim.wasm web/wasm_exec.js > SHA256SUMS
+cat SHA256SUMS

@@ -1,0 +1,46 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@my/scoped-alias':
+        specifier: npm:@types/ms@0.7.34
+        version: '@types/ms@0.7.34'
+      ms:
+        specifier: 2.1.3
+        version: 2.1.3
+      node-ipc:
+        specifier: 10.1.1
+        version: 10.1.1
+      my-alias:
+        specifier: npm:lodash@4.17.21
+        version: lodash@4.17.21
+
+packages:
+
+  '@types/ms@0.7.34':
+    resolution: {integrity: sha512-nG96G3Wp6acyAgJqGasjODb+acrI7KltPiRxzHPXnP3NgI28bpQDRv53olbqGXbfcgF5aiiHmO3xpwEpS5Ld9g==}
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==}
+
+  node-ipc@10.1.1:
+    resolution: {integrity: sha512-HandEditedPlaceholderNothingWasResolvedOrDownloadedForThisEntryOfNodeIpcAtVersion10x1x1xxA==}
+
+  ms@2.1.3:
+    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+
+snapshots:
+
+  '@types/ms@0.7.34': {}
+
+  lodash@4.17.21: {}
+
+  node-ipc@10.1.1: {}
+
+  ms@2.1.3: {}

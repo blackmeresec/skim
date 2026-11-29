@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+IMAGE=$(tr -d '[:space:]' < "$HERE/scripts/go-image")
+[ $# -gt 0 ] || { echo "usage: scripts/fmt PATH..." >&2; exit 2; }
+
+mounts=()
+targets=()
+for path in "$@"; do
+  full=$(readlink -f "$HERE/$path")
+  case "$full" in
+    "$HERE"/*) ;;
+    *) echo "fmt: $path is not inside this repository" >&2; exit 2 ;;
+  esac
+  [ -e "$full" ] || { echo "fmt: no such path: $path" >&2; exit 2; }
+  inside=/src/${full#"$HERE"/}
+  mounts+=(-v "$full:$inside")
+  targets+=("$inside")
+done
+
+exec docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --user "$(id -u):$(id -g)" --memory 1g --pids-limit 256 --tmpfs /tmp \
+  "${mounts[@]}" -w /src "$IMAGE" gofmt -w "${targets[@]}"

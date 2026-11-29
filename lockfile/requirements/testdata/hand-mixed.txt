@@ -1,0 +1,32 @@
+# Written by hand: every kind of line a person or a tool puts in a requirements file.
+# Expected: 6 pinned, 7 unpinned, 8 not from a registry (spelled out in requirements_test.go).
+-r base.txt
+--requirement=more.txt
+-c constraints.txt
+--only-binary :all:
+--find-links ./wheels
+--trusted-host pypi.org
+--pre
+
+requests==2.32.3                      # pinned
+Django == 5.1.4                       # pinned, with spaces around the operator
+pandas[performance,excel]==2.2.3 ; python_version >= "3.10"
+packaging===24.2                      # arbitrary equality
+typing_extensions (==4.12.2)
+certifi==2026.11.20 \
+    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+flask>=3.0
+numpy
+attrs!=24.1.0
+six>=1.16,<2
+idna==3.*
+urllib3~=2.2
+rich[jupyter]
+-e git+https://github.com/pallets/click.git@8.1.8#egg=click
+--editable ./libs/local-tool
+git+https://github.com/psf/black.git@24.10.0#egg=black
+hg+https://hg.example.org/thing#egg=thing
+https://files.example.org/wheels/tqdm-4.67.1-py3-none-any.whl
+./vendor/somepkg
+file:///opt/wheels/rich-13.9.4-py3-none-any.whl
+mypkg @ https://example.org/mypkg-1.0.tar.gz ; sys_platform == "linux"

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+IMAGE=$(tr -d '[:space:]' < "$HERE/scripts/go-image")
+BUILD_UID=1000
+
+cache=(-v skim-gocache:/gocache)
+extra=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fresh) cache=(--tmpfs "/gocache:exec,uid=$BUILD_UID,gid=$BUILD_UID,size=2g"); shift ;;
+    --out) install -d -o "$BUILD_UID" -g "$BUILD_UID" "$HERE/dist"; extra+=(-v "$HERE/dist:/out"); shift ;;
+    --mount) extra+=(-v "$2:ro"); shift 2 ;;
+    --) shift; break ;;
+    *) echo "in-container: unknown option $1 (the command comes after --)" >&2; exit 2 ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "usage: scripts/in-container [--fresh] [--out] [--mount HOSTDIR:PATH] -- COMMAND..." >&2; exit 2; }
+
+if [ "${cache[0]}" = -v ] && ! docker volume inspect skim-gocache > /dev/null 2>&1; then
+  docker volume create skim-gocache > /dev/null
+  docker run --rm --network none -v skim-gocache:/gocache "$IMAGE" chown "$BUILD_UID:$BUILD_UID" /gocache
+fi
+
+commit=$(git -C "$HERE" rev-parse --verify --quiet HEAD 2> /dev/null || true)
+commit=${commit:-unknown}
+[ -z "$(git -C "$HERE" status --porcelain 2> /dev/null)" ] || commit="$commit-changed"
+
+exec docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --user "$BUILD_UID:$BUILD_UID" --memory 4g --pids-limit 1024 --cpus 8 \
+  --tmpfs "/tmp:exec,uid=$BUILD_UID,gid=$BUILD_UID,size=1g" \
+  --tmpfs "/work:exec,uid=$BUILD_UID,gid=$BUILD_UID,size=2g" \
+  "${cache[@]}" "${extra[@]}" \
+  -v "$HERE:/src:ro" -w /work \
+  -e HOME=/tmp -e GOCACHE=/gocache -e GOMODCACHE=/tmp/mod -e GOFLAGS=-trimpath -e CGO_ENABLED=0 \
+  -e GOTOOLCHAIN=local -e GOPROXY=off -e GOSUMDB=off -e GOTELEMETRY=off \
+  -e SKIM_VERSION="$(tr -d '[:space:]' < "$HERE/VERSION")" -e SKIM_COMMIT="$commit" \
+  "$IMAGE" sh -c 'tar -C /src --exclude=./.git --exclude=./dist -cf - . | tar -C /work -xf - && exec "$@"' sh "$@"

@@ -1,0 +1,46 @@
+{
+	"lockfileVersion": "13.0",
+
+	"settings": {
+		"autoDedupe": false,
+		"autoInstallPeers": true,
+		"dedupeInjectedDeps": true,
+		"dedupePeerDependents": true,
+		"excludeLinksFromLockfile": false,
+		"linkWorkspacePackages": false,
+	},
+
+	"projects": {
+		".": {
+			"dependencies": {
+				"chalk": "5.6.2",
+				"is-number": {
+					"specifier": "github:jonschlinkert/is-number#98e8ff1da1a89f93d1397a24d7413ed15421c139",
+					"version": "https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139",
+				},
+				"ms": {
+					"specifier": "https://registry.npmjs.org/ms/-/ms-2.1.2.tgz",
+					"version": "2.1.2",
+				},
+			},
+		},
+	},
+
+	"packages": {
+		"chalk@5.6.2": {
+			"integrity": "sha512-7NzBL0rN6fMUW+f7A6Io4h40qQlG+xGmtMxfbnH/K7TAtt8JQWVQK+6g0UXKMeVJoyV5EkkNsErQ8pVD3bLHbA==",
+			"engines": {"node": "^12.17.0 || ^14.13 || >=16.0.0"},
+		},
+
+		"is-number@https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139": {
+			"resolution": {"gitHosted": true, "tarball": "https://codeload.github.com/jonschlinkert/is-number/tar.gz/98e8ff1da1a89f93d1397a24d7413ed15421c139"},
+			"integrity": "sha512-i6H8exN6+GNlQil/h332wpAVudv+/oZHE+RB5X5II0plCyeoaTz0ajgHZMF/FEU1kTCLcSVo6a7Be/oOPr5ivg==",
+			"version": "7.0.0",
+			"engines": {"node": ">=0.12.0"},
+		},
+
+		"ms@2.1.2": {
+			"integrity": "sha512-sGkPx+VjMtmA6MX27oA4FBFELFCZZ4S4XqeGOXCv68tT+jb3vk/RyaKWP0PTKyWtmLSM0b+adUTEvbs1PEaH2w==",
+		},
+	},
+}

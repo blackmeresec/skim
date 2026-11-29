@@ -1,0 +1,25 @@
+lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  local-git-pkg:
+    specifier: git://127.0.0.1/local-git-pkg.git#v2.0.0
+    version: 127.0.0.1/local-git-pkg/f9ed02a844ae19b0a935ce38aa27461e433cb673
+  ms:
+    specifier: 2.1.3
+    version: 2.1.3
+
+packages:
+
+  /ms@2.1.3:
+    resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+    dev: false
+
+  127.0.0.1/local-git-pkg/f9ed02a844ae19b0a935ce38aa27461e433cb673:
+    resolution: {commit: f9ed02a844ae19b0a935ce38aa27461e433cb673, repo: git://127.0.0.1/local-git-pkg.git, type: git}
+    name: local-git-pkg
+    version: 2.0.0
+    dev: false

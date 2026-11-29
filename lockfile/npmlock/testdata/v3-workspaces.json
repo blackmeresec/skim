@@ -1,0 +1,54 @@
+{
+  "name": "skim-sample-root",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "skim-sample-root",
+      "version": "1.0.0",
+      "workspaces": [
+        "packages/*"
+      ]
+    },
+    "node_modules/is-number": {
+      "version": "7.0.0",
+      "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+      "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=0.12.0"
+      }
+    },
+    "node_modules/left-pad": {
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+      "integrity": "sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQGinBN9yTQT3bFlCBy/aVx2HrNcqQGsdot8ghrjyrvMCoEA==",
+      "deprecated": "use String.prototype.padStart()",
+      "license": "WTFPL"
+    },
+    "node_modules/skim-sample-a": {
+      "resolved": "packages/a",
+      "link": true
+    },
+    "node_modules/skim-sample-b": {
+      "resolved": "packages/b",
+      "link": true
+    },
+    "packages/a": {
+      "name": "skim-sample-a",
+      "version": "1.0.0",
+      "dependencies": {
+        "left-pad": "1.3.0",
+        "skim-sample-b": "^1.0.0"
+      }
+    },
+    "packages/b": {
+      "name": "skim-sample-b",
+      "version": "1.0.0",
+      "dependencies": {
+        "is-number": "7.0.0"
+      }
+    }
+  }
+}
