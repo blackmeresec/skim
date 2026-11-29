@@ -92,11 +92,44 @@ func Verify(dir string, key *ecdsa.PublicKey) ([]Sum, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest := sha256.Sum256(data)
-	if !ecdsa.VerifyASN1(key, digest[:], signature) {
-		return nil, ErrSignature
+	if _, err := VerifySums(data, signature, []*ecdsa.PublicKey{key}); err != nil {
+		return nil, err
 	}
 	return checkContents(dir, data)
+}
+
+func VerifySums(data, signature []byte, keys []*ecdsa.PublicKey) ([]Sum, error) {
+	if len(data) > maxSums {
+		return nil, fmt.Errorf("%s is larger than it can be", SumsFile)
+	}
+	if len(signature) > maxSig {
+		return nil, fmt.Errorf("%s is larger than it can be", SigFile)
+	}
+	digest := sha256.Sum256(data)
+	signed := false
+	for _, key := range keys {
+		if key != nil && ecdsa.VerifyASN1(key, digest[:], signature) {
+			signed = true
+			break
+		}
+	}
+	if !signed {
+		return nil, ErrSignature
+	}
+	return ParseSums(data)
+}
+
+func ProgramFor(goos, goarch string) (string, bool) {
+	name := "blackmere-" + goos + "-" + goarch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	for _, p := range Programs {
+		if p == name {
+			return name, true
+		}
+	}
+	return "", false
 }
 
 func CheckFolder(dir string) ([]Sum, error) {

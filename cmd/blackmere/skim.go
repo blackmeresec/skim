@@ -23,8 +23,12 @@ const skimUsage = `Usage: blackmere skim [options] [path ...]
 Checks every lockfile under the folder it is run in (or under each path given, or the
 lockfile a path names) against the Index of known compromises. It reads package-lock.json,
 npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock and requirements.txt. The check is made on
-this machine. Nothing about the project is sent anywhere: the one request Skim makes is for
-the Index's public copy.
+this machine. Nothing about the project is sent anywhere: Skim asks for the Index's public
+copy, and at most once a day which version of itself is the newest.
+
+After a run it updates itself to the newest release, at most once a day, checked against the
+release key as the installer checks it: never in CI, never with --index, and never when
+BLACKMERE_NO_UPDATE is set.
 
 It ends with:
   0  everything was checked and nothing known was found
@@ -166,7 +170,9 @@ func runSkim(args []string, out, errOut *output) int {
 		err = fmt.Errorf("the copy of the Index was made on %s, which is older than --max-age allows", day(c.Made))
 	}
 	if err != nil {
-		return finish(opts, skim.Report{NotChecked: []string{sentence(err)}}, nil, out, errOut)
+		code := finish(opts, skim.Report{NotChecked: []string{sentence(err)}}, nil, out, errOut)
+		autoUpdate(opts, errOut.w, defaultAutoEnv())
+		return code
 	}
 	if note != "" {
 		errOut.printf("blackmere skim: %s Checking against the copy made on %s.\n", note, day(c.Made))
@@ -179,7 +185,10 @@ func runSkim(args []string, out, errOut *output) int {
 	if asideProblem != "" {
 		report.NotChecked = append(report.NotChecked, asideProblem)
 	}
-	return finish(opts, report, c, out, errOut)
+	code := finish(opts, report, c, out, errOut)
+
+	autoUpdate(opts, errOut.w, defaultAutoEnv())
+	return code
 }
 
 func finish(opts skimOptions, report skim.Report, c *indexcopy.Copy, out, errOut *output) int {

@@ -37,19 +37,36 @@ Checking                  72/72
 1 compromised. Exit code 1.
 ```
 
-> **Status:** pre-release. There are no prebuilt binaries yet, and the hosted copy of the Index is not public yet: until it is, run Skim with `--index FILE`.
+## Install
+
+```
+curl -fsSL https://skim.blackmere.dev/install.sh | sh
+```
+
+Linux and macOS, on amd64 and arm64. The installer asks for no administrator rights and installs `blackmere` into `~/.local/bin` (or `$BLACKMERE_INSTALL_DIR`). Before it puts anything in place it checks the release's signature with `openssl` and the program's SHA-256; if either does not hold, nothing is installed. [Read it first](https://skim.blackmere.dev/install.sh) if you like: it is short.
+
+Releases are signed with one key. Its fingerprint (the SHA-256 of the public key in DER) is
+
+```
+8ba12bf7a79c773ffb7ce7b05af62d7690cbeb401c3f62e096c77eab3bf5a9ce
+```
+
+and you can hold the installer to it: `curl -fsSL https://skim.blackmere.dev/install.sh | sed -n '/BEGIN PUBLIC KEY/,/END PUBLIC KEY/p' | openssl pkey -pubin -outform DER | sha256sum`. Each release's folder (`https://skim.blackmere.dev/releases/<version>/`) has a `RELEASE.md` that says how to download and check it by hand, including on Windows.
+
+## Updates
+
+Skim keeps itself up to date. After a run it checks, at most once a day, whether there is a newer release, and if there is, downloads it, checks it exactly as the installer does, and replaces itself in one step. It never does this in CI (when `CI` or a similar variable is set), never with `--index`, and never when `BLACKMERE_NO_UPDATE=1`. `blackmere update` updates now; `blackmere update --check` only says whether there is a newer release.
 
 ## Your project stays on your machine
 
 Nothing from your project is ever sent to us. Skim reads your lockfiles and checks them locally, against a copy of the Index it keeps on your machine.
 
-The only network request Skim makes is to download that copy:
+It makes two kinds of request, and neither carries anything from your project:
 
-- a `GET` of the Index file, with `User-Agent: blackmere/<version>` and, when it already has a copy, that copy's `ETag`, so the server can answer "not modified";
-- no lockfile, package name, path, or anything else from your project is in it;
-- at most once an hour. With `--index FILE` it makes no request at all.
+- **the Index**, at most once an hour: a `GET` of the Index file, with `User-Agent: blackmere/<version>` and, when it already has a copy, that copy's `ETag`, so the server can answer "not modified". With `--index FILE` it makes no request at all;
+- **the newest version of Skim**, at most once a day: a `GET` of `https://skim.blackmere.dev/releases/latest.txt`, with the same `User-Agent`. Only when that names a newer release does it download that release.
 
-You don't have to take our word for it: the only code in Skim that touches the network is [`indexsource`](indexsource/indexsource.go).
+No lockfile, package name, path, or anything else from your project is in any of them. You don't have to take our word for it: the only code in Skim that touches the network is [`indexsource`](indexsource/indexsource.go) and [`update`](update/update.go).
 
 ## Supported lockfiles
 
@@ -67,10 +84,12 @@ Run in a folder, Skim finds every lockfile beneath it. It never follows symbolic
 Requires Go 1.27 or newer. There are no third-party dependencies.
 
 ```
-git clone https://github.com/blackmeres/skim
+git clone https://github.com/blackmeresec/skim
 cd skim
 go build -o blackmere ./cmd/blackmere
 ```
+
+Releases are built from this repository: each release's `RELEASE.md` names the commit and the pinned build image, and `scripts/release` run on that commit gives the same programs, byte for byte.
 
 ## Usage
 

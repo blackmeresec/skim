@@ -59,6 +59,7 @@ git ls-files -z --cached --others --exclude-standard |
 chmod -R a+rX "$tree"
 git_tree() { git -C "$tree" -c user.name=release-test -c user.email=release-test@blackmere.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 git_tree init -q
+printf '0.0.0-dev\n' > "$tree/VERSION"
 git_tree add -A
 git_tree commit -q -m "the tree as it is, VERSION 0.0.0-dev"
 

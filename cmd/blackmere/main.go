@@ -63,10 +63,15 @@ func dispatch(args []string, out, errOut *output) int {
 	switch args[0] {
 	case "skim":
 		return runSkim(args[1:], out, errOut)
+	case "update":
+		return runUpdate(args[1:], out, errOut)
 	case "version", "--version", "-V":
 		out.printf("blackmere %s (%s)\n", version, short(commit))
 		if testIndexKey != "" {
 			out.printf("Built for tests: it trusts a test key on a copy of the Index. Not a release.\n")
+		}
+		if testReleaseKey != "" {
+			out.printf("Built for tests: it trusts a test release key for its updates. Not a release.\n")
 		}
 		return exitClear
 	case "help", "--help", "-h":
@@ -83,6 +88,7 @@ const usage = `Usage: blackmere <command>
 Commands:
   skim      Check this project's lockfiles against the Index of known compromises.
             "blackmere skim --help" says more.
+  update    Update blackmere to the newest release ("--check" only says whether there is one).
   version   Print the version and the commit it was built from.
   help      Print this.
 `
