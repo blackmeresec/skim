@@ -160,6 +160,22 @@ blackmere skim [options] [path ...]
 
 A lockfile that cannot be read, a version that cannot be compared, no Index, or one older than `--max-age`: each of these is exit 2, not 0.
 
+### In CI
+
+Install it, then run it. Exit 1 or 2 stops the job, and in CI Skim never updates itself. `BLACKMERE_INSTALL_DIR` puts the program in one known place whether the job runs as a user or as root:
+
+```yaml
+steps:
+  - run: npm ci
+  - run: |
+      curl -fsSL https://skim.blackmere.dev/install.sh \
+        | BLACKMERE_INSTALL_DIR="$HOME/.local/bin" sh
+  - run: $HOME/.local/bin/blackmere skim
+  - run: npm run build
+```
+
+No account and no token: the same two commands work in any CI that has `curl` and `openssl`.
+
 ### Setting a finding aside
 
 To accept a finding for now, add it to `skim-set-aside.txt` in the folder Skim runs in, with a reason and an expiry date no more than a year away:
