@@ -27,8 +27,8 @@ this machine. Nothing about the project is sent anywhere: Skim asks for the Inde
 copy, and at most once a day which version of itself is the newest.
 
 After a run it updates itself to the newest release, at most once a day, checked against the
-release key as the installer checks it: never in CI, never with --index, and never when
-BLACKMERE_NO_UPDATE is set.
+release key as the installer checks it: never in CI, never with --index, --hook or --json, and
+never when BLACKMERE_NO_UPDATE is set.
 
 It ends with:
   0  everything was checked and nothing known was found

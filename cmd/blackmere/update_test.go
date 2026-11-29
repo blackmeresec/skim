@@ -125,6 +125,8 @@ func TestAutoUpdateMakesNoRequestWhereItMustNotUpdate(t *testing.T) {
 		"in Jenkins":                   {version: "0.1.0", set: map[string]string{"JENKINS_URL": "http://ci.example"}},
 		"turned off":                   {version: "0.1.0", set: map[string]string{"BLACKMERE_NO_UPDATE": "1"}},
 		"with --index":                 {version: "0.1.0", opts: skimOptions{indexFile: "copy"}},
+		"in a commit hook":             {version: "0.1.0", opts: skimOptions{hook: true}},
+		"for a program (--json)":       {version: "0.1.0", opts: skimOptions{json: true}},
 		"a build of the source":        {version: "0.0.0-dev"},
 		"a build for the e2e tests":    {version: "0.0.0-e2e"},
 		"no folder for the last check": {version: "0.1.0", before: func(t *testing.T, env *autoEnv, exe string) { env.dir = "" }},

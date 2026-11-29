@@ -43,7 +43,7 @@ Checking                  72/72
 curl -fsSL https://skim.blackmere.dev/install.sh | sh
 ```
 
-Linux and macOS, on amd64 and arm64. The installer asks for no administrator rights and installs `blackmere` into `~/.local/bin` (or `$BLACKMERE_INSTALL_DIR`). Before it puts anything in place it checks the release's signature with `openssl` and the program's SHA-256; if either does not hold, nothing is installed. [Read it first](https://skim.blackmere.dev/install.sh) if you like: it is short.
+Linux and macOS, on amd64 and arm64. The installer asks for no administrator rights. It installs `blackmere` into `/usr/local/bin` when run as root and into `~/.local/bin` otherwise (or `$BLACKMERE_INSTALL_DIR`), and over a `blackmere` that is already installed: run it again at any time to update or repair it. Before it puts anything in place it checks the release's signature with `openssl` and the program's SHA-256; if either does not hold, nothing is installed. [Read it first](https://skim.blackmere.dev/install.sh) if you like: it is short.
 
 Releases are signed with one key. Its fingerprint (the SHA-256 of the public key in DER) is
 
@@ -55,7 +55,7 @@ and you can hold the installer to it: `curl -fsSL https://skim.blackmere.dev/ins
 
 ## Updates
 
-Skim keeps itself up to date. After a run it checks, at most once a day, whether there is a newer release, and if there is, downloads it, checks it exactly as the installer does, and replaces itself in one step. It never does this in CI (when `CI` or a similar variable is set), never with `--index`, and never when `BLACKMERE_NO_UPDATE=1`. `blackmere update` updates now; `blackmere update --check` only says whether there is a newer release.
+Skim keeps itself up to date. After a run it checks, at most once a day, whether there is a newer release, and if there is, downloads it, checks it exactly as the installer does, and replaces itself in one step. It never does this in CI (when `CI` or a similar variable is set), in a commit hook (`--hook`), for a program (`--json`), with `--index`, or when `BLACKMERE_NO_UPDATE=1`. `blackmere update` updates now; `blackmere update --check` only says whether there is a newer release.
 
 ## Your project stays on your machine
 

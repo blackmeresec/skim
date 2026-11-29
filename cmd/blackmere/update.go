@@ -33,7 +33,8 @@ as the installer checks them, and replaces this program with it in one step.
   --help    Print this.
 
 blackmere also does this by itself, at most once a day, after "blackmere skim" has given its
-result: never in CI, never with --index, and never when BLACKMERE_NO_UPDATE is set.
+result: never in CI, never with --index, --hook or --json, and never when BLACKMERE_NO_UPDATE
+is set.
 `
 
 const (
@@ -145,7 +146,7 @@ func defaultAutoEnv() autoEnv {
 }
 
 func autoUpdate(opts skimOptions, stderr io.Writer, env autoEnv) {
-	if opts.indexFile != "" || !update.IsRelease(env.version) || env.getenv("BLACKMERE_NO_UPDATE") != "" {
+	if opts.indexFile != "" || opts.hook || opts.json || !update.IsRelease(env.version) || env.getenv("BLACKMERE_NO_UPDATE") != "" {
 		return
 	}
 	for _, name := range ciVariables {

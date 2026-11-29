@@ -31,8 +31,20 @@ blackmere_install() {
 	esac
 	program=blackmere-$os-$arch
 
+	found=''
+	if [ -z "${BLACKMERE_INSTALL_DIR:-}" ]; then
+		found=$(command -v blackmere 2>/dev/null) || found=''
+		case $found in /*) ;; *) found='' ;; esac
+		if [ -z "$found" ] && [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/blackmere" ]; then
+			found=$HOME/.local/bin/blackmere
+		fi
+	fi
 	if [ -n "${BLACKMERE_INSTALL_DIR:-}" ]; then
 		dir=$BLACKMERE_INSTALL_DIR
+	elif [ -n "$found" ] && [ -w "${found%/*}" ]; then
+		dir=${found%/*}
+	elif [ "$(id -u 2>/dev/null)" = 0 ]; then
+		dir=/usr/local/bin
 	elif [ -n "${HOME:-}" ]; then
 		dir=$HOME/.local/bin
 	else
@@ -93,6 +105,11 @@ KEY
 		refuse "$program does not match its line in SHA256SUMS: the download is broken, or not what was released."
 
 	mkdir -p "$dir" || refuse "$dir could not be made."
+	find "$dir" -maxdepth 1 -type f \( -name '.blackmere-install.*' -o -name '.blackmere-update-*' \) -mmin +10 -exec rm -f {} + 2>/dev/null || true
+	before=''
+	if [ -e "$dir/blackmere" ]; then
+		before=$(sha256 "$dir/blackmere" 2>/dev/null) || before=unreadable
+	fi
 	staged=$dir/.blackmere-install.$$
 	cp "$scratch/$program" "$staged" || refuse "$program could not be written into $dir."
 	chmod 755 "$staged" || refuse "$program could not be made runnable in $dir."
@@ -105,10 +122,20 @@ KEY
 		say "blackmere $version was installed in $dir, and it did not run: $line"
 		exit 1
 	fi
-	printf 'Installed %s: %s\n' "$dir/blackmere" "$line"
+	if [ -z "$before" ]; then
+		printf 'Installed %s in %s\n' "$line" "$dir"
+	elif [ "$before" = "$want" ]; then
+		printf 'Already installed, checked and put back whole: %s in %s\n' "$line" "$dir"
+	else
+		printf 'Updated (or repaired) to %s in %s\n' "$line" "$dir"
+	fi
 	case ":${PATH:-}:" in
-	*":$dir:"*) ;;
-	*) printf '%s is not on your PATH: add it there, or run %s.\n' "$dir" "$dir/blackmere" ;;
+	*":$dir:"*)
+		printf '\nRun it in a project folder:\n\n  blackmere skim\n'
+		;;
+	*)
+		printf '\n%s is not on your PATH. Run it in a project folder as:\n\n  %s skim\n\nor add this line to your shell profile (~/.bashrc, ~/.zshrc) to run it as blackmere:\n\n  export PATH="%s:$PATH"\n' "$dir" "$dir/blackmere" "$dir"
+		;;
 	esac
 }
 

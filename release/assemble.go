@@ -145,7 +145,7 @@ func Notes(r Release, sums []Sum) ([]byte, error) {
 	line("")
 	block(fmt.Sprintf("curl -fsSL %s/install.sh | sh", r.BaseURL))
 	line("")
-	line("It downloads the program for this machine with `SHA256SUMS` and `SHA256SUMS.sig`, checks the signature with `openssl` and the key below, checks the program against its line in `SHA256SUMS`, and only then puts it in `~/.local/bin` (or in `$BLACKMERE_INSTALL_DIR`). If a check does not hold, it installs nothing. It asks for no administrator rights. It is short: read it first, at %s/install.sh.", r.BaseURL)
+	line("It downloads the program for this machine with `SHA256SUMS` and `SHA256SUMS.sig`, checks the signature with `openssl` and the key below, checks the program against its line in `SHA256SUMS`, and only then puts it in place: over a `blackmere` already installed, else in `$BLACKMERE_INSTALL_DIR`, `/usr/local/bin` for root, or `~/.local/bin`. Run again, it updates or repairs the one that is there. If a check does not hold, it installs nothing. It asks for no administrator rights. It is short: read it first, at %s/install.sh.", r.BaseURL)
 	line("")
 	line("## By hand")
 	line("")

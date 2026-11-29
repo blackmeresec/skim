@@ -193,6 +193,50 @@ installs "$(machine "$NODE" 1000 '
   if command -v curl > /dev/null; then echo "curl is still there"; exit 9; fi
   '"$wget_line")"
 
+gate "4a. run twice in a row: the second run puts the same program back, says so, one file"
+said=$(machine "$NODE" 1000 "$curl_line && $curl_line")
+installs "$said"
+check "the first run says it installed" says "$said" "Installed blackmere $VERSION"
+check "the second run says it was there already" says "$said" "Already installed, checked and put back whole: blackmere $VERSION"
+check "the folder is said alone, with nothing after it" line_is "$said" "    |   /tmp/home/.local/bin/blackmere skim"
+check "the line to add to PATH is printed" line_is "$said" '    |   export PATH="/tmp/home/.local/bin:$PATH"'
+
+gate "4b. over a damaged program: repaired"
+said=$(machine "$NODE" 1000 'mkdir -p "$HOME/.local/bin" && printf "not a program" > "$HOME/.local/bin/blackmere" && chmod 755 "$HOME/.local/bin/blackmere" && '"$curl_line")
+installs "$said"
+check "it says it updated or repaired" says "$said" "Updated (or repaired) to blackmere $VERSION"
+
+root_machine() {
+  docker run --rm --network "$net" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user 0:0 --tmpfs "/tmp:exec,mode=1777" --tmpfs "/usr/local/bin:exec,mode=755" -e HOME=/tmp/home --entrypoint sh "$NODE" -c '
+      mkdir -p "$HOME"
+      ( '"$1"' ) > /tmp/said 2>&1
+      code=$?
+      sed "s/^/    | /" /tmp/said
+      echo "exit=$code"
+      for f in /usr/local/bin/* "$HOME/.local/bin/"*; do
+        if [ -e "$f" ]; then echo "file=$f sha256=$(sha256sum "$f" | cut -d" " -f1)"; fi
+      done
+    '
+}
+want_sum=$(awk -v f="$program" '$2 == f { print $1 }' "$rel/SHA256SUMS")
+
+gate "4c. as root, with nothing installed: into /usr/local/bin, which is on PATH"
+said=$(root_machine "$curl_line")
+echo "$said"
+check "it ends with 0" line_is "$said" "exit=0"
+check "the program is in /usr/local/bin, and is the release's" line_is "$said" "file=/usr/local/bin/blackmere sha256=$want_sum"
+check "it is the only file put anywhere" test "$(grep -c '^file=' <<< "$said")" -eq 1
+check "it says to run it as blackmere" line_is "$said" "    |   blackmere skim"
+
+gate "4d. as root, over a copy in ~/.local/bin (as 0.1.0 put it): that one is updated, and no second copy is made"
+said=$(root_machine 'mkdir -p "$HOME/.local/bin" && printf "an older program" > "$HOME/.local/bin/blackmere" && chmod 755 "$HOME/.local/bin/blackmere" && '"$curl_line")
+echo "$said"
+check "it ends with 0" line_is "$said" "exit=0"
+check "the copy in ~/.local/bin is now the release's" line_is "$said" "file=/tmp/home/.local/bin/blackmere sha256=$want_sum"
+check "nothing was put in /usr/local/bin" test "$(grep -c '^file=/usr/local/bin/' <<< "$said")" -eq 0
+check "it says it updated or repaired, and where" says "$said" "Updated (or repaired) to blackmere $VERSION"
+
 flip() {
   local byte
   byte=$(od -An -tu1 -j "$2" -N1 "$1" | tr -d ' ')
